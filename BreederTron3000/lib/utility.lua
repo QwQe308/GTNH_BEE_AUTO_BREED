@@ -10,6 +10,7 @@ local transposer = component.transposer
 local modem = nil
 local lastRequirements = nil
 local inventoryPollInterval = 0.1
+local indexedStorageSide, storageIndex
 
 local function getInventorySnapshot(side, size, readSlotsDirectly)
     local slots = {}
@@ -30,6 +31,66 @@ local function getInventorySnapshot(side, size, readSlotsDirectly)
     end
     return slots
 end
+
+local function indexStorage(size, slots)
+    local index = {size = size, slots = slots, species = {}}
+    for slot = 1, size do
+        local bee = slots[slot]
+        local name, kind = utility.getItemName(bee)
+        if name and kind then
+            local group = index.species[name] or {}
+            local matches = group[kind] or {}
+            matches[#matches + 1] = slot
+            group[kind] = matches
+            index.species[name] = group
+        end
+    end
+    return index
+end
+
+local function readStorage(side, size)
+    local slots = getInventorySnapshot(side, size)
+    for slot, bee in pairs(slots) do
+        local individual = bee.individual
+        if (bee.name == "Forestry:beePrincessGE" or bee.name == "Forestry:beeDroneGE")
+            and (not individual or (individual.isAnalyzed and not (individual.active and individual.inactive))) then
+            slots[slot] = transposer.getStackInSlot(side, slot)
+        end
+    end
+    return slots
+end
+
+local function getStorageIndex(sideConfig)
+    local side = sideConfig.storage
+    if side == indexedStorageSide and storageIndex then
+        return storageIndex
+    end
+    local size = transposer.getInventorySize(side)
+    local index = indexStorage(size, readStorage(side, size))
+    if side == indexedStorageSide then
+        storageIndex = index
+    end
+    return index
+end
+
+local function getBeeSlots(index, beeName, kind)
+    local group = index.species[beeName]
+    return group and group[kind] or {}
+end
+
+local function transferItem(sideIn, sideOut, amount, slot, slotOut)
+    local moved
+    if slotOut then
+        moved = transposer.transferItem(sideIn, sideOut, amount, slot, slotOut)
+    else
+        moved = transposer.transferItem(sideIn, sideOut, amount, slot)
+    end
+    if moved > 0 and (sideIn == indexedStorageSide or sideOut == indexedStorageSide) then
+        storageIndex = nil
+    end
+    return moved
+end
+
 if next(component.list("modem")) ~= nil then
     modem = component.modem
 end
@@ -118,14 +179,22 @@ function utility.resolveConflict(beeName, parentPairs, child)
     return parentPairs[choice]
 end
 
-function utility.listBeesInStorage(sideConfig)
+function utility.listBeesInStorage(sideConfig, useIndex)
     local size = transposer.getInventorySize(sideConfig.storage)
     local bees = {}
+    local slots = useIndex and readStorage(sideConfig.storage, size)
+    local scanned = false
 
     for i=1,size do
-        local bee = transposer.getStackInSlot(sideConfig.storage, i)
-        if bee ~= nil then
+        local bee
+        if useIndex then
+            bee = slots[i]
+        else
+            bee = transposer.getStackInSlot(sideConfig.storage, i)
+        end
+        if bee then
             if bee.individual ~= nil and bee.individual.active == nil then
+                scanned = true
                 print(string.format("在第%d个栏位的蜜蜂还没有扫描，正在送去扫描", i))
                 safeTransfer(sideConfig.storage, sideConfig.scanner, 64, i, "storage", "scanner")
                 while (transposer.getStackInSlot(sideConfig.output, 1) == nil) do
@@ -135,17 +204,30 @@ function utility.listBeesInStorage(sideConfig)
                 print("送回存储箱")
                 safeTransfer(sideConfig.output, sideConfig.storage, 64, 1, "output", "storage")
             end
-            local species,type = utility.getItemName(bee)
-
-
-            if bees[species] == nil then
-                bees[species] = {[type] = bee.size}
-            elseif bees[species][type] == nil then
-                bees[species][type] = bee.size
-            else
-                bees[species][type] = bees[species][type] + bee.size
+            if not useIndex then
+                local species, kind = utility.getItemName(bee)
+                if species and kind then
+                    local counts = bees[species] or {}
+                    counts[kind] = (counts[kind] or 0) + bee.size
+                    bees[species] = counts
+                end
             end
         end
+    end
+    if useIndex then
+        indexedStorageSide = sideConfig.storage
+        storageIndex = indexStorage(size, scanned and readStorage(sideConfig.storage, size) or slots)
+        for name, group in pairs(storageIndex.species) do
+            bees[name] = {}
+            for kind, matches in pairs(group) do
+                local count = 0
+                for _, slot in ipairs(matches) do
+                    count = count + storageIndex.slots[slot].size
+                end
+                bees[name][kind] = count
+            end
+        end
+        return bees, storageIndex.slots[size]
     end
     return bees
 end
@@ -325,12 +407,13 @@ local function storeRecoveredBee(sideConfig, outputSlot, count)
         if not bee then
             return
         end
-        local storage = getInventorySnapshot(sideConfig.storage, templateSlot)
+        local storage = sideConfig.storage == indexedStorageSide and getStorageIndex(sideConfig).slots
+            or getInventorySnapshot(sideConfig.storage, templateSlot)
         for slot = 1, templateSlot - 1 do
             local item = storage[slot]
             if not item or (item.name == bee.name and item.damage == bee.damage
                 and (not item.maxSize or item.size < item.maxSize)) then
-                count = count - transposer.transferItem(sideConfig.output, sideConfig.storage, count, outputSlot, slot)
+                count = count - transferItem(sideConfig.output, sideConfig.storage, count, outputSlot, slot)
                 if count == 0 then
                     return
                 end
@@ -470,12 +553,16 @@ local function isMatchingPair(princess, drone, beeName)
         and utility.isGeneticallyEquivalent(princess, drone, princess.individual.active, false)
 end
 
-local function countStockDrones(sideConfig, princess, beeName, storageSize)
+local function countStockDrones(sideConfig, princess, beeName, limit)
+    local stock = getStorageIndex(sideConfig)
     local total = 0
-    for slot, bee in pairs(getInventorySnapshot(sideConfig.storage, storageSize)) do
-        local _, beeType = utility.getItemName(bee)
-        if slot ~= storageSize and beeType == "Drone" and bee.individual.active and bee.individual.inactive and isMatchingPair(princess, bee, beeName) then
+    for _, slot in ipairs(getBeeSlots(stock, beeName, "Drone")) do
+        local bee = stock.slots[slot]
+        if slot ~= stock.size and bee.individual.active and bee.individual.inactive and isMatchingPair(princess, bee, beeName) then
             total = total + bee.size
+            if limit and total >= limit then
+                break
+            end
         end
     end
     return total
@@ -489,12 +576,10 @@ end
 
 local function findStockDrone(sideConfig, princess, beeName, preferMaxTolerance)
     local bestSlot, bestScore = nil, -1
-    local storageSize = transposer.getInventorySize(sideConfig.storage)
-    local storage = getInventorySnapshot(sideConfig.storage, storageSize)
-    for slot = 1, storageSize - 1 do
-        local bee = storage[slot]
-        local species, beeType = utility.getItemName(bee)
-        if beeType == "Drone" and species == beeName and bee.individual.active and bee.individual.inactive then
+    local stock = getStorageIndex(sideConfig)
+    for _, slot in ipairs(getBeeSlots(stock, beeName, "Drone")) do
+        local bee = stock.slots[slot]
+        if slot ~= stock.size and bee.individual.active and bee.individual.inactive then
             local score = (preferMaxTolerance and getDroneToleranceRank(princess, bee, beeName) or 0) * 2
                 + (isMatchingPair(princess, bee, beeName) and 1 or 0)
             if score > bestScore then
@@ -502,13 +587,12 @@ local function findStockDrone(sideConfig, princess, beeName, preferMaxTolerance)
             end
         end
     end
-    return bestSlot
+    return bestSlot, stock.slots[bestSlot]
 end
 
 local function chooseToleranceDrone(sideConfig, princess, drone, outputSlot, beeName, stabiliseTolerance)
     if stabiliseTolerance and getMissingTolerance(princess, drone) then
-        local stockSlot = findStockDrone(sideConfig, princess, beeName, true)
-        local stock = stockSlot and transposer.getStackInSlot(sideConfig.storage, stockSlot)
+        local stockSlot, stock = findStockDrone(sideConfig, princess, beeName, true)
         if stock and utility.getBeePureness(beeName, stock) == 2
             and getToleranceCoverage(princess, stock) > getToleranceCoverage(princess, drone) then
             return sideConfig.storage, stockSlot, "storage", stock
@@ -560,15 +644,14 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
     end
     print(beeName .. " 种群的纯合子蜜蜂对已找到")
     local useAcclimatiser = stabiliseTolerance and breeder and acclimatiserConfig and acclimatiserConfig.useAcclimatiser
-    droneSlot = findStockDrone(sideConfig, princess, beeName, useAcclimatiser)
+    local drone
+    droneSlot, drone = findStockDrone(sideConfig, princess, beeName, useAcclimatiser)
     if not droneSlot then
         print("找不到已扫描的留种雄蜂，停止补充雄蜂。")
         return false
     end
-    local drone = transposer.getStackInSlot(sideConfig.storage, droneSlot)
-    local storageSize = transposer.getInventorySize(sideConfig.storage)
     if (not useAcclimatiser or countMaxTolerance(princess) == 4)
-        and countStockDrones(sideConfig, princess, beeName, storageSize) >= targetCount then
+        and countStockDrones(sideConfig, princess, beeName, targetCount) >= targetCount then
         return true
     end
     local missingTolerance = useAcclimatiser and getMissingTolerance(princess, drone)
@@ -580,7 +663,7 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
     safeTransfer(sideConfig.storage, sideConfig.breeder, 1, droneSlot, "storage", "breeder")
     local stableParent = (not useAcclimatiser or countMaxTolerance(princess) == 4)
         and isMatchingPair(princess, drone, beeName) and princess
-    local stableStock = stableParent and countStockDrones(sideConfig, stableParent, beeName, storageSize)
+    local stableStock = stableParent and countStockDrones(sideConfig, stableParent, beeName)
     for cycle = 1, config.imprintToleranceCycleLimit do
         local adjusted = waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, missingTolerance)
         if stableParent and not adjusted and cycle < config.imprintToleranceCycleLimit then
@@ -621,7 +704,7 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
                 end
             end
             assert(bestDroneOutput, "未找到繁育产出的雄蜂。")
-            total = total + countStockDrones(sideConfig, princess, beeName, storageSize)
+            total = total + countStockDrones(sideConfig, princess, beeName)
             local done = total >= targetCount and (not useAcclimatiser or countMaxTolerance(princess) == 4)
             print("繁殖进度: " .. total .. "/" .. targetCount)
             if not done and cycle < config.imprintToleranceCycleLimit then
@@ -634,7 +717,7 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
                 safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessOutput, "output", "breeder")
             end
             storeStableOffspring(sideConfig, offspring, cycle == config.imprintToleranceCycleLimit and bestDroneOutput or nil)
-            stableStock = stableParent and countStockDrones(sideConfig, stableParent, beeName, storageSize)
+            stableStock = not done and stableParent and countStockDrones(sideConfig, stableParent, beeName)
             if done then
                 print("扫描完成， " .. beeName .. " 种群的蜜蜂已被送回存储箱")
                 return true
@@ -1046,14 +1129,15 @@ local function continueImprinting(sideConfig, princessSlot, droneSlot, offspring
 end
 
 local function discardOldImprintDrones(sideConfig, side, princess, beeName)
-    local size = transposer.getInventorySize(side)
     local isStorage = side == sideConfig.storage
-    local lastSlot = isStorage and size - 1 or size
+    local stock = isStorage and getStorageIndex(sideConfig)
+    local slots = stock and stock.slots or getInventorySnapshot(side, transposer.getInventorySize(side))
     local species = princess.individual.active.species
-    for slot, bee in pairs(getInventorySnapshot(side, size)) do
+    local function discardIfOld(slot)
+        local bee = slots[slot]
         local name, beeType = utility.getItemName(bee)
         local individual = bee.individual
-        if slot <= lastSlot and beeType == "Drone" and name == beeName and individual.active and individual.inactive then
+        if (not stock or slot ~= stock.size) and beeType == "Drone" and name == beeName and individual.active and individual.inactive then
             local droneSpecies = individual.active.species
             if (not species.uid or (droneSpecies and droneSpecies.uid == species.uid))
                 and not isMatchingPair(princess, bee, beeName) then
@@ -1064,27 +1148,43 @@ local function discardOldImprintDrones(sideConfig, side, princess, beeName)
             end
         end
     end
+    if stock then
+        for _, slot in ipairs(getBeeSlots(stock, beeName, "Drone")) do
+            discardIfOld(slot)
+        end
+    else
+        for slot in pairs(slots) do
+            discardIfOld(slot)
+        end
+    end
+end
+
+function utility.hasImprintedPair(beeName, sideConfig, targetGenes, princess, countLimit)
+    if not princess then
+        local stock = getStorageIndex(sideConfig)
+        princess = stock.slots[getBeeSlots(stock, beeName, "Princess")[1]]
+    end
+    if princess and princess.individual.active and princess.individual.inactive
+        and utility.isGeneticallyEquivalent(princess, princess, targetGenes, true) then
+        local count = countStockDrones(sideConfig, princess, beeName, countLimit or 1)
+        return count > 0, count
+    end
+    return false
 end
 
 function utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, princess)
+    local stock = getStorageIndex(sideConfig)
     if not princess then
-        local princessSlot = utility.findPairString(beeName, beeName, sideConfig)
-        if princessSlot == -1 then
-            return
-        end
-        princess = transposer.getStackInSlot(sideConfig.storage, princessSlot)
+        princess = stock.slots[getBeeSlots(stock, beeName, "Princess")[1]]
     end
     if not (princess and princess.individual and princess.individual.active) then
         return
     end
     local species = princess.individual.active.species
-    local size = transposer.getInventorySize(sideConfig.storage)
-    local stock = getInventorySnapshot(sideConfig.storage, size)
     local count, firstSlot = 0, nil
-    for slot = 1, size - 1 do
-        local drone = stock[slot]
-        local _, beeType = utility.getItemName(drone)
-        if beeType == "Drone" and drone.individual.active and drone.individual.inactive
+    for _, slot in ipairs(getBeeSlots(stock, beeName, "Drone")) do
+        local drone = stock.slots[slot]
+        if slot ~= stock.size and drone.individual.active and drone.individual.inactive
             and utility.getBeePureness(beeName, drone) == 2
             and (not species.uid or (drone.individual.active.species.uid == species.uid
                 and drone.individual.inactive.species.uid == species.uid))
@@ -1093,54 +1193,54 @@ function utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, princ
             count = count + drone.size
             -- Use one drone for the cross and keep at least one in storage.
             if count >= 2 then
-                return firstSlot, stock[firstSlot]
+                return firstSlot, stock.slots[firstSlot]
             end
         end
     end
 end
 
 function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder, acclimatiserConfig)
-    print("正在将模板基因压印到 " .. beeName .. " 蜂。")
-    local size = transposer.getInventorySize(sideConfig.storage)
-
-    local templateDrone = transposer.getStackInSlot(sideConfig.storage, size)
+    local stock = getStorageIndex(sideConfig)
+    local size = stock.size
+    local templateDrone = stock.slots[size]
     if templateDrone == nil then
         print("找不到模板雄蜂。请将模板雄蜂放入存储箱最后一格。")
         return false
     end
 
-    local basePrincessSlot, baseDroneSlot = utility.findPairString(beeName, beeName, sideConfig)
-    if basePrincessSlot == -1 or baseDroneSlot == -1 then
+    local basePrincessSlot = getBeeSlots(stock, beeName, "Princess")[1]
+    if not basePrincessSlot or #getBeeSlots(stock, beeName, "Drone") == 0 then
         print("存储箱缺少该蜂种的公主蜂或雄蜂，停止压印。")
         return false
     end
 
-    local basePrincess = transposer.getStackInSlot(sideConfig.storage, basePrincessSlot)
+    local basePrincess = stock.slots[basePrincessSlot]
     if templateGenes == nil then
         templateGenes = templateDrone.individual.active
     end
     local targetGenes = utility.getImprintTargetGenes(templateGenes, acclimatiserConfig)
     local stabiliseTolerance = targetGenes ~= templateGenes
-    baseDroneSlot = findStockDrone(sideConfig, basePrincess, beeName, stabiliseTolerance)
+    local alreadyImprinted, matchingDroneCount = utility.hasImprintedPair(beeName, sideConfig, targetGenes, basePrincess, 16)
+    if alreadyImprinted then
+        discardOldImprintDrones(sideConfig, sideConfig.storage, basePrincess, beeName)
+        print("该蜂种已有模板基因，跳过压印。")
+        return false, matchingDroneCount
+    end
+
+    print("正在将模板基因压印到 " .. beeName .. " 蜂。")
+    local stockSlot, stockDrone = utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, basePrincess)
+    local baseDroneSlot, baseDrone = stockSlot, stockDrone
+    if not baseDroneSlot then
+        baseDroneSlot, baseDrone = findStockDrone(sideConfig, basePrincess, beeName, stabiliseTolerance)
+    end
     if not baseDroneSlot then
         print("找不到已扫描的留种雄蜂，停止压印。")
         return false
     end
-    local baseDrone = transposer.getStackInSlot(sideConfig.storage, baseDroneSlot)
     local pairHasMaxTolerance = stabiliseTolerance and countMaxTolerance(basePrincess) == 4 and countMaxTolerance(baseDrone) == 4
     local stabilisingTolerance = stabiliseTolerance and not pairHasMaxTolerance
     local toleranceCycles = 0
 
-    if basePrincess.individual.active and basePrincess.individual.inactive
-        and utility.isGeneticallyEquivalent(basePrincess, basePrincess, targetGenes, true)
-        and countStockDrones(sideConfig, basePrincess, beeName, size) > 0 then
-        discardOldImprintDrones(sideConfig, sideConfig.storage, basePrincess, beeName)
-        print("该蜂种已有模板基因，跳过压印。")
-        return false
-    end
-
-
-    local stockSlot, stockDrone = utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, basePrincess)
     local useBaseDrone = stabilisingTolerance or (pairHasMaxTolerance and utility.hasTargetGenes(basePrincess, baseDrone, targetGenes))
     local firstDroneSlot = stockSlot or (useBaseDrone and baseDroneSlot or size)
     local firstDrone = stockDrone or (useBaseDrone and baseDrone or templateDrone)
@@ -1529,6 +1629,11 @@ function utility.isGeneticallyEquivalent(princess, drone, targetGenes, omitSpeci
 end
 
 function utility.findBeeWithType(targetName, targetType, sideConfig)
+    if sideConfig.storage == indexedStorageSide then
+        local stock = getStorageIndex(sideConfig)
+        local slot = getBeeSlots(stock, targetName, targetType)[1]
+        return slot or -1, stock.slots[slot]
+    end
     local size = transposer.getInventorySize(sideConfig.storage)
     for i=1,size do
         local item = transposer.getStackInSlot(sideConfig.storage,i)
@@ -1582,6 +1687,10 @@ function utility.findPair(pair, sideConfig)
 end
 
 function utility.findPairString(bee1, bee2, sideConfig)
+    if bee1 == bee2 and sideConfig.storage == indexedStorageSide then
+        local stock = getStorageIndex(sideConfig)
+        return getBeeSlots(stock, bee1, "Princess")[1] or -1, getBeeSlots(stock, bee1, "Drone")[1] or -1
+    end
     local size = transposer.getInventorySize(sideConfig.storage)
     local princess1 = nil
     local princess2 = nil
@@ -2167,12 +2276,7 @@ end
 
 function safeTransfer(sideIn, sideOut, amount, slot, sideInName, sideOutName, slotOut, noWarn)
     noWarn = noWarn or false
-    local transferSuccess
-    if slotOut then
-        transferSuccess = transposer.transferItem(sideIn, sideOut, amount, slot, slotOut)
-    else
-        transferSuccess = transposer.transferItem(sideIn, sideOut, amount, slot)
-    end
+    local transferSuccess = transferItem(sideIn, sideOut, amount, slot, slotOut)
 
     if transferSuccess == 0 and transposer.getStackInSlot(sideIn, slot) ~= nil then
         if not noWarn then
@@ -2181,11 +2285,7 @@ function safeTransfer(sideIn, sideOut, amount, slot, sideInName, sideOutName, sl
         local remaining = amount
         while remaining > 0 and transposer.getStackInSlot(sideIn, slot) ~= nil do
             os.sleep(inventoryPollInterval)
-            if slotOut then
-                transferSuccess = transposer.transferItem(sideIn, sideOut, remaining, slot, slotOut)
-            else
-                transferSuccess = transposer.transferItem(sideIn, sideOut, remaining, slot)
-            end
+            transferSuccess = transferItem(sideIn, sideOut, remaining, slot, slotOut)
             remaining = remaining - transferSuccess
         end
     end

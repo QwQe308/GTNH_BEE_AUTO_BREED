@@ -77,7 +77,8 @@ if flags["mutatron"] == true then
 end
 
 print("检查存储箱中的现有蜜蜂...")
-local beeCount = util.listBeesInStorage(sideConfig)
+local imprintMode = programMode:lower() == "imprint"
+local beeCount, templateDrone = util.listBeesInStorage(sideConfig, imprintMode)
 print("扫描完成")
 if beeCount == nil then
     print("存储箱没有蜜蜂！终止程序！")
@@ -97,11 +98,8 @@ if princessCount == 0 then
 end
 print(string.format("在存储箱中找到 %d 个公主蜂。", princessCount))
 
-local imprintMode = programMode:lower() == "imprint"
-local templateDrone, targetGenes
+local targetGenes
 if imprintMode then
-    local size = transposer.getInventorySize(sideConfig.storage)
-    templateDrone = transposer.getStackInSlot(sideConfig.storage, size)
     if not (templateDrone and templateDrone.individual and templateDrone.individual.active) then
         print("找不到模板雄蜂，无法进行基因压印。程序终止。")
         return
@@ -109,12 +107,17 @@ if imprintMode then
     targetGenes = util.getImprintTargetGenes(templateDrone.individual.active, acclimatiserConfig)
 end
 
+local function needsImprintStock(name)
+    return not util.hasImprintedPair(name, sideConfig, targetGenes)
+        and not util.findImprintedStockDrone(name, sideConfig, targetGenes)
+end
+
 if programMode:lower() == "breed" or imprintMode then
     
     print("正在补充蜜蜂配对数量不足的情况...")
     for name,data in pairs(beeCount) do
         if (not imprintMode or targetBee == nil or name == targetBee) and data["Princess"] ~= nil and data["Drone"] ~= nil then
-            if data["Drone"] < 16 and (not imprintMode or not util.findImprintedStockDrone(name, sideConfig, targetGenes)) then
+            if data["Drone"] < 16 and (not imprintMode or needsImprintStock(name)) then
                 util.populateBee(name, sideConfig, 16, breeder, acclimatiserConfig, imprintMode)
             end
         end
@@ -213,6 +216,14 @@ if programMode:lower() == "breed" then
     end
 elseif imprintMode then
     local templateSpecies,_ = util.getItemName(templateDrone)
+    local function imprintAndPopulate(name)
+        local imprinted, matchingDroneCount = util.imprintFromTemplate(name, sideConfig, templateDrone.individual.active, breeder, acclimatiserConfig)
+        if imprinted then
+            util.populateBee(name, sideConfig, 32, breeder, acclimatiserConfig, true)
+        elseif matchingDroneCount and matchingDroneCount < 16 then
+            util.populateBee(name, sideConfig, 16, breeder, acclimatiserConfig, true)
+        end
+    end
     if targetBee ~= nil then
         local targetCount = beeCount[targetBee]
         if targetCount == nil or targetCount.Drone == nil then
@@ -224,24 +235,20 @@ elseif imprintMode then
                 return
             end
             util.populateBee(targetBee, sideConfig, 8, breeder, acclimatiserConfig, true)
-        elseif targetCount.Drone < 8 and not util.findImprintedStockDrone(targetBee, sideConfig, targetGenes) then
+        elseif targetCount.Drone < 8 and needsImprintStock(targetBee) then
             util.populateBee(targetBee, sideConfig, 8, breeder, acclimatiserConfig, true)
         end
-        if util.imprintFromTemplate(targetBee, sideConfig, templateDrone.individual.active, breeder, acclimatiserConfig) then
-            util.populateBee(targetBee, sideConfig, 32, breeder, acclimatiserConfig, true)
-        end
+        imprintAndPopulate(targetBee)
     else
         for name,count in pairs(beeCount) do
             if name == templateSpecies then
                 goto continue
             end
             if count.Princess ~= nil and count.Drone ~= nil then
-                if count.Drone < 8 and not util.findImprintedStockDrone(name, sideConfig, targetGenes) then
+                if count.Drone < 8 and needsImprintStock(name) then
                     util.populateBee(name, sideConfig, 8, breeder, acclimatiserConfig, true)
                 end
-                if util.imprintFromTemplate(name, sideConfig, templateDrone.individual.active, breeder, acclimatiserConfig) then
-                    util.populateBee(name, sideConfig, 32, breeder, acclimatiserConfig, true)
-                end
+                imprintAndPopulate(name)
                 beeCount[name] = nil
             end
             ::continue::
@@ -254,16 +261,13 @@ elseif imprintMode then
                 print(string.format("存储箱中的 %s 雄蜂不足 16 只，跳过压印。", name))
                 goto continue
             end
-            local droneSlot = util.findBeeWithType(name, "Drone", sideConfig)
-            local drone = transposer.getStackInSlot(sideConfig.storage, droneSlot)
-            if not util.isGeneticallyEquivalent(drone, drone, targetGenes, true) then
+            local _, drone = util.findBeeWithType(name, "Drone", sideConfig)
+            if drone and not util.isGeneticallyEquivalent(drone, drone, targetGenes, true) then
                 if not util.convertPrincess(name, sideConfig, nil, breeder, acclimatiserConfig) then
                     goto continue
                 end
                 util.populateBee(name, sideConfig, 8, breeder, acclimatiserConfig, true)
-                if util.imprintFromTemplate(name, sideConfig, templateDrone.individual.active, breeder, acclimatiserConfig) then
-                    util.populateBee(name, sideConfig, 32, breeder, acclimatiserConfig, true)
-                end
+                imprintAndPopulate(name)
             else
                 print(string.format("%s 蜜蜂已有模板基因，跳过压印。", name))
             end
