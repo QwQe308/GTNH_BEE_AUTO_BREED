@@ -1066,6 +1066,39 @@ local function discardOldImprintDrones(sideConfig, side, princess, beeName)
     end
 end
 
+function utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, princess)
+    if not princess then
+        local princessSlot = utility.findPairString(beeName, beeName, sideConfig)
+        if princessSlot == -1 then
+            return
+        end
+        princess = transposer.getStackInSlot(sideConfig.storage, princessSlot)
+    end
+    if not (princess and princess.individual and princess.individual.active) then
+        return
+    end
+    local species = princess.individual.active.species
+    local size = transposer.getInventorySize(sideConfig.storage)
+    local stock = getInventorySnapshot(sideConfig.storage, size)
+    local count, firstSlot = 0, nil
+    for slot = 1, size - 1 do
+        local drone = stock[slot]
+        local _, beeType = utility.getItemName(drone)
+        if beeType == "Drone" and drone.individual.active and drone.individual.inactive
+            and utility.getBeePureness(beeName, drone) == 2
+            and (not species.uid or (drone.individual.active.species.uid == species.uid
+                and drone.individual.inactive.species.uid == species.uid))
+            and utility.isGeneticallyEquivalent(drone, drone, targetGenes, true) then
+            firstSlot = firstSlot or slot
+            count = count + drone.size
+            -- Use one drone for the cross and keep at least one in storage.
+            if count >= 2 then
+                return firstSlot, stock[firstSlot]
+            end
+        end
+    end
+end
+
 function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder, acclimatiserConfig)
     print("正在将模板基因压印到 " .. beeName .. " 蜂。")
     local size = transposer.getInventorySize(sideConfig.storage)
@@ -1107,10 +1140,16 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     end
 
 
-    safeTransfer(sideConfig.storage, sideConfig.breeder, 1, basePrincessSlot, "storage", "breeder")
+    local stockSlot, stockDrone = utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, basePrincess)
     local useBaseDrone = stabilisingTolerance or (pairHasMaxTolerance and utility.hasTargetGenes(basePrincess, baseDrone, targetGenes))
-    safeTransfer(sideConfig.storage, sideConfig.breeder, 1, useBaseDrone and baseDroneSlot or size, "storage", "breeder")
-    local missingTolerance = stabiliseTolerance and getMissingTolerance(basePrincess, useBaseDrone and baseDrone or templateDrone)
+    local firstDroneSlot = stockSlot or (useBaseDrone and baseDroneSlot or size)
+    local firstDrone = stockDrone or (useBaseDrone and baseDrone or templateDrone)
+    if stockSlot then
+        print("使用已压印的同种雄蜂配对。")
+    end
+    safeTransfer(sideConfig.storage, sideConfig.breeder, 1, basePrincessSlot, "storage", "breeder")
+    safeTransfer(sideConfig.storage, sideConfig.breeder, 1, firstDroneSlot, "storage", "breeder")
+    local missingTolerance = stabiliseTolerance and getMissingTolerance(basePrincess, firstDrone)
     
     local isImprinted = false
     local princess = nil
@@ -1183,8 +1222,12 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
         end
         if stillStabilising then
             print("正在选配同种后代，继续固定温湿度耐受性。")
+            local stockSlot, stockDrone = utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, basePrincess)
             local droneSide, droneSlot, droneContainer, nextDrone = chooseToleranceDrone(
                 sideConfig, princess, bestDrone, bestDroneSlot, beeName, stabiliseTolerance)
+            if stockSlot and not utility.isGeneticallyEquivalent(bestDrone, bestDrone, targetGenes, true) then
+                droneSide, droneSlot, droneContainer, nextDrone = sideConfig.storage, stockSlot, "storage", stockDrone
+            end
             missingTolerance = getMissingTolerance(princess, nextDrone)
             safeTransfer(droneSide, sideConfig.breeder, 1, droneSlot, droneContainer, "breeder")
             safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
@@ -1216,15 +1259,22 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 print("现有亲本可繁育出目标基因，继续繁育。")
                 continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring)
             else
-                print("现有亲本无法繁育出目标基因，改用模板雄蜂。")
-                while (transposer.getStackInSlot(sideConfig.storage, size) == nil) do
-                    print("模板雄蜂已用完，请补充。")
-                    os.sleep(5)
+                local nextDroneSlot, nextDrone = utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, basePrincess)
+                if nextDroneSlot then
+                    print("使用已压印的同种雄蜂配对。")
+                else
+                    print("现有亲本无法繁育出目标基因，改用模板雄蜂。")
+                    nextDroneSlot = size
+                    nextDrone = transposer.getStackInSlot(sideConfig.storage, size)
+                    while not nextDrone do
+                        print("模板雄蜂已用完，请补充。")
+                        os.sleep(5)
+                        nextDrone = transposer.getStackInSlot(sideConfig.storage, size)
+                    end
                 end
-                local nextDrone = transposer.getStackInSlot(sideConfig.storage, size)
                 missingTolerance = stabiliseTolerance and getMissingTolerance(princess, nextDrone)
                 safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
-                safeTransfer(sideConfig.storage, sideConfig.breeder, 1, size, "storage", "breeder") -- Last slot in storage is reserved for template bees.
+                safeTransfer(sideConfig.storage, sideConfig.breeder, 1, nextDroneSlot, "storage", "breeder")
                 storeStableOffspring(sideConfig, offspring)
             end
 
