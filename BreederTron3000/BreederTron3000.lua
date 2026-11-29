@@ -76,6 +76,10 @@ if flags["mutatron"] == true then
     print("------------------------------------------------------------")
 end
 
+if not util.checkOutputChest(sideConfig) then
+    return
+end
+
 print("检查存储箱中的现有蜜蜂...")
 local imprintMode = programMode:lower() == "imprint"
 local beeCount, templateDrone = util.listBeesInStorage(sideConfig, imprintMode)

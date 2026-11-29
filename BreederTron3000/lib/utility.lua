@@ -10,6 +10,38 @@ local transposer = component.transposer
 local modem = nil
 local lastRequirements = nil
 local inventoryPollInterval = 0.1
+local recoveryPollInterval = 1
+local scanTimeoutMessage = "扫描仪扫描超时，请检查蜂蜜是否充足，同时检查供电和物品输送。程序将等待本轮扫描结果。"
+
+local function waitForScannedBee(sideConfig, slot)
+    local deadline = computer.uptime() + config.offspringScanTimeout
+    local warned = false
+    while true do
+        local bee = transposer.getStackInSlot(sideConfig.output, slot)
+        if bee and bee.individual and bee.individual.active and bee.individual.inactive then
+            return bee
+        end
+        if not warned and computer.uptime() >= deadline then
+            print(scanTimeoutMessage)
+            print("请将本轮已扫描的蜜蜂放回输出箱；若回箱后基因仍不可读，请重新扫描。")
+            warned = true
+        end
+        os.sleep(warned and recoveryPollInterval or inventoryPollInterval)
+    end
+end
+
+function utility.checkOutputChest(sideConfig)
+    local output = sideConfig.output
+    for slot = 1, transposer.getInventorySize(output) do
+        local item = transposer.getStackInSlot(output, slot)
+        local _, kind = utility.getItemName(item)
+        if kind then
+            print(string.format("输出箱第 %d 槽仍有蜜蜂，请先取回上一轮的蜜蜂，再重新运行。", slot))
+            return false
+        end
+    end
+    return true
+end
 local indexedStorageSide, storageIndex
 
 local function getInventorySnapshot(side, size, readSlotsDirectly)
@@ -197,10 +229,7 @@ function utility.listBeesInStorage(sideConfig, useIndex)
                 scanned = true
                 print(string.format("在第%d个栏位的蜜蜂还没有扫描，正在送去扫描", i))
                 safeTransfer(sideConfig.storage, sideConfig.scanner, 64, i, "storage", "scanner")
-                while (transposer.getStackInSlot(sideConfig.output, 1) == nil) do
-                    os.sleep(inventoryPollInterval)
-                end
-                bee = transposer.getStackInSlot(sideConfig.output, 1)
+                bee = waitForScannedBee(sideConfig, 1)
                 print("送回存储箱")
                 safeTransfer(sideConfig.output, sideConfig.storage, 64, 1, "output", "storage")
             end
@@ -489,12 +518,14 @@ local function getScannedOffspring(sideConfig)
     end
 
     local lastSubmission = computer.uptime()
+    local submissionWarned = false
     while next(pending) do
         for slot, count in pairs(pending) do
             for scannerSlot = 1, scannerSlots do
                 local moved = transposer.transferItem(sideConfig.breeder, sideConfig.scanner, count, slot, scannerSlot)
                 if moved > 0 then
                     lastSubmission = computer.uptime()
+                    submissionWarned = false
                     count = count - moved
                 end
                 if count == 0 then
@@ -504,10 +535,12 @@ local function getScannedOffspring(sideConfig)
             pending[slot] = count > 0 and count or nil
         end
         if next(pending) then
-            if computer.uptime() - lastSubmission >= config.offspringScanTimeout then
-                error("扫描输入槽长时间无法接收蜜蜂，请检查扫描仪和物品输送。", 0)
+            if not submissionWarned and computer.uptime() - lastSubmission >= config.offspringScanTimeout then
+                print(scanTimeoutMessage)
+                print("扫描输入槽尚未接收完本轮蜜蜂，请腾出输入空间。")
+                submissionWarned = true
             end
-            os.sleep(inventoryPollInterval)
+            os.sleep(submissionWarned and recoveryPollInterval or inventoryPollInterval)
         end
     end
 
@@ -515,6 +548,7 @@ local function getScannedOffspring(sideConfig)
     local nextReport = lastProgress + 5
     local nextDirectRead = lastProgress
     local lastCount = 0
+    local warned = false
     while true do
         local offspring, scanned, returned = readScanResults(sideConfig.output, outputSize)
         if scanned.Princess >= expected.Princess and scanned.Drone >= expected.Drone then
@@ -526,9 +560,6 @@ local function getScannedOffspring(sideConfig)
             if scanned.Princess >= expected.Princess and scanned.Drone >= expected.Drone then
                 return offspring
             end
-            if returned.Princess >= expected.Princess and returned.Drone >= expected.Drone then
-                error("本轮蜜蜂已全部回箱，但部分蜜蜂的显性或隐性基因不可读。请检查扫描仪的输出，蜜蜂仍留在输出箱。", 0)
-            end
             nextDirectRead = computer.uptime() + 0.5
         end
         local count = math.min(scanned.Princess, expected.Princess) + math.min(scanned.Drone, expected.Drone)
@@ -536,17 +567,19 @@ local function getScannedOffspring(sideConfig)
             lastCount = count
             lastProgress = now
         end
+        if not warned and now - lastProgress >= config.offspringScanTimeout then
+            print(scanTimeoutMessage)
+            print("请将本轮已扫描的蜜蜂放回输出箱；若回箱后基因仍不可读，请重新扫描。")
+            warned = true
+        end
         if now >= nextReport then
             local status = string.format("扫描结果：公主蜂 %d/%d，雄蜂 %d/%d，已回箱但基因不可读 %d 只。",
                 scanned.Princess, expected.Princess, scanned.Drone, expected.Drone,
                 returned.Princess + returned.Drone - scanned.Princess - scanned.Drone)
-            if now - lastProgress >= config.offspringScanTimeout then
-                error(status .. " 等待扫描结果超时，蜜蜂仍留在装置中。", 0)
-            end
             print(status)
-            nextReport = now + 5
+            nextReport = now + (warned and 30 or 5)
         end
-        os.sleep(inventoryPollInterval)
+        os.sleep(warned and recoveryPollInterval or inventoryPollInterval)
     end
 end
 
@@ -828,7 +861,11 @@ function utility.breed(beeName, breedData, sideConfig, robotMode)
             os.sleep(1)
         end
         print("扫描蜜蜂中")
-        scanCount = utility.dumpBreeder(sideConfig, true)
+        local offspring = getScannedOffspring(sideConfig)
+        scanCount = 0
+        for slot in pairs(offspring) do
+            scanCount = math.max(scanCount, slot)
+        end
         if scanCount == 0 then
             print("蜂箱中的蜜蜂已被取出，请放回一只公主蜂和一只雄蜂。")
             while(not cycleIsDone(sideConfig)) do
@@ -837,10 +874,6 @@ function utility.breed(beeName, breedData, sideConfig, robotMode)
             print("正在继续育种……")
             goto continue
         end
-        while(transposer.getStackInSlot(sideConfig.output, scanCount) == nil) do
-            os.sleep(1)
-        end
-
         print("分析中")
         princess = nil
         princessPureness = 0
@@ -849,7 +882,10 @@ function utility.breed(beeName, breedData, sideConfig, robotMode)
         bestDronePureness = -1
         bestDroneSlot = nil
         for i=1,scanCount do
-            local item = transposer.getStackInSlot(sideConfig.output, i) --Previous loop ensures the slots aren't empty
+            local item = offspring[i]
+            if not item then
+                goto nextOffspring
+            end
             local _,type = utility.getItemName(item)
             if type == "Princess" then
                 princessSlot = i
@@ -874,6 +910,7 @@ function utility.breed(beeName, breedData, sideConfig, robotMode)
                     bestDrone = item
                 end
             end
+            ::nextOffspring::
         end
 
         if (princessPureness + bestDronePureness) == 4 then
@@ -1009,24 +1046,27 @@ function utility.breedByMutatron(beeName, breedData, sideConfig, breeder, acclim
     while(not isPure) or (not isGeneticallyPerfect) do
         waitForBeeCycle(sideConfig, breeder, acclimatiserConfig)
         print("扫描蜜蜂中")
-        scanCount = utility.dumpBreeder(sideConfig, true)
+        local offspring = getScannedOffspring(sideConfig)
+        scanCount = 0
+        for slot in pairs(offspring) do
+            scanCount = math.max(scanCount, slot)
+        end
         if scanCount == 0 then
             print("蜂箱中的蜜蜂已被取出，请放回一只公主蜂和一只雄蜂。")
             waitForBeeCycle(sideConfig, breeder, acclimatiserConfig)
             print("正在继续育种……")
             goto continueMutatron
         end
-        while(transposer.getStackInSlot(sideConfig.output, scanCount) == nil) do
-            os.sleep(1)
-        end
-
         print("分析中")
         princessPureness = 0
         princessSlot = nil
         bestDronePureness = -1
         bestDroneSlot = nil
         for i=1,scanCount do
-            local item = transposer.getStackInSlot(sideConfig.output, i) --Previous loop ensures the slots aren't empty
+            local item = offspring[i]
+            if not item then
+                goto nextOffspring
+            end
             local _,type = utility.getItemName(item)
             if type == "Princess" then
                 princessSlot = i
@@ -1049,6 +1089,7 @@ function utility.breedByMutatron(beeName, breedData, sideConfig, breeder, acclim
                     bestDroneSlot = i
                 end
             end
+            ::nextOffspring::
         end
 
         assert(bestDroneSlot ~= nil, "诱变结果异常，未找到预期的纯种蜜蜂。")
@@ -2097,6 +2138,8 @@ end
 
 local function waitForQueenOutput(sideConfig, recovery, timeout)
     local elapsedSeconds = 0
+    local recoveryDeadline = (timeout or 0) + config.offspringScanTimeout
+    local warned = false
     while true do
         local slot, pendingScan = findRecoveredQueen(sideConfig, recovery)
         if slot and not pendingScan then
@@ -2109,7 +2152,17 @@ local function waitForQueenOutput(sideConfig, recovery, timeout)
             component.redstone.setOutput(sideConfig.acclimatiserBreaker, 0)
             timeout = nil
         end
-        os.sleep(1)
+        if not warned and elapsedSeconds >= recoveryDeadline then
+            if not slot then
+                print("未收到蜂后，请检查拆除装置与输送，并把本轮蜂后手动放回输出箱。")
+            end
+            if pendingScan then
+                print(scanTimeoutMessage)
+                print("正在等待随蜂后回收的蜜蜂完成扫描。")
+            end
+            warned = true
+        end
+        os.sleep(recoveryPollInterval)
         elapsedSeconds = elapsedSeconds + 1
     end
 end
@@ -2216,9 +2269,7 @@ function utility.forceImprintIfNeeded(containerSide, containerSlot, sideConfig)
     if bee.individual ~= nil and bee.individual.active == nil then
         print("蜜蜂尚未扫描，正在送往扫描仪。")
         safeTransfer(sideConfig.scanner, sideConfig.scanner, 64, config.slot.scanner.cache, "cache", "scanner", 1)
-        while (transposer.getStackInSlot(sideConfig.output, 1) == nil) do
-            os.sleep(1)
-        end
+        waitForScannedBee(sideConfig, 1)
         safeTransfer(sideConfig.output, sideConfig.scanner, 64, 1, "output", "cache", config.slot.scanner.cache)
     end
     bee = transposer.getStackInSlot(sideConfig.scanner, config.slot.scanner.cache)
