@@ -289,9 +289,11 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
     end
 
     local princessConverted = false
+    local adjustedThisCycle = false
     while(not princessConverted) do
         --Cycle finished if slot 1 is empty
         if transposer.getStackInSlot(sideConfig.breeder, 1) == nil then
+            adjustedThisCycle = false
             for i=3,9 do
                 local item = transposer.getStackInSlot(sideConfig.breeder,i)
                 if item ~= nil then
@@ -321,8 +323,8 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
                     end
                 end
             end
-        elseif breeder and acclimatiserConfig and acclimatiserConfig.useAcclimatiser then
-            utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig)
+        elseif not adjustedThisCycle and breeder and acclimatiserConfig and acclimatiserConfig.useAcclimatiser then
+            adjustedThisCycle = utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig)
         end
         os.sleep(1)
     end
@@ -2175,19 +2177,25 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
     if missingTolerance and temperatureOK and humidityOK and countMaxTolerance(adjustedQueen) < 4 then
         print("本轮调整结束。正在送回蜂箱繁育，下一轮将按子代的耐受基因选配。")
     end
-    print("调整后的蜂后已移至蜂箱。")
     local _, pendingScan = findRecoveredQueen(sideConfig, recovery)
     while pendingScan do
         os.sleep(1)
         _, pendingScan = findRecoveredQueen(sideConfig, recovery)
     end
     safeTransfer(sideConfig.scanner, sideConfig.breeder, 1, pendingSlot, "scanner", "breeder")
+    print("调整后的蜂后已移至蜂箱。")
 
-    if not (temperatureOK and humidityOK) then
-        error("蜂后的耐受范围仍不适合当前蜂箱环境。蜂后已放回蜂箱，请检查环境、耗材和超时设置。", 0)
-    end
-    if (not breeder.canBreed()) and transposer.getStackInSlot(sideConfig.breeder, 1) ~= nil then
-        print("警告：蜂后调整耐受性后仍无法繁育，请检查蜂后和蜂箱环境。")
+    local waitingForPlayer = false
+    while not cycleIsDone(sideConfig) and not (IsBeeCycleStarted(sideConfig) and breeder.canBreed()) do
+        if not waitingForPlayer then
+            print("警告：蜂后调整耐受性后仍无法繁育，请检查蜂后和蜂箱环境。")
+            if not (temperatureOK and humidityOK) then
+                print("蜂后未达到配置中的温湿度耐受要求，请检查蜂箱的实际温湿度。")
+            end
+            print("正在等待人工处理。请检查温湿度、所需花卉等繁育条件，并将蜂后留在蜂箱内。恢复繁育后将自动继续。")
+            waitingForPlayer = true
+        end
+        os.sleep(1)
     end
     return true
 end
