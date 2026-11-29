@@ -164,30 +164,48 @@ if programMode:lower() == "breed" then
                 if beeCount[parent1] == nil or beeCount[parent2] == nil then
                     print("现有蜜蜂无法育种 " .. beeName .. "。跳过并尝试育种其父代种")
                 elseif beeCount[parent1].Drone ~= nil and beeCount[parent2].Drone ~= nil then
-                    ::retryMutation::
-                    if beeCount[parent1].Princess then
-                        if beeCount[parent1].Drone < 32 then
-                            util.populateBee(parent1, sideConfig, 16, breeder, acclimatiserConfig)
+                    local success, reason
+                    for attempt = 1, config.breedingRetryLimit + 1 do
+                        local first, second = beeCount[parent1], beeCount[parent2]
+                        if not (first and first.Drone and second and second.Drone) then
+                            print("可用亲本已耗尽，停止育种 " .. beeName .. "。")
+                            break
                         end
-                    elseif beeCount[parent2].Princess then
-                        if beeCount[parent2].Drone < 32 then
-                            util.populateBee(parent2, sideConfig, 16, breeder, acclimatiserConfig)
-                        end
-                    else
-                            util.convertPrincess(parent1, sideConfig, nil, breeder, acclimatiserConfig)
-                            if beeCount[parent1].Drone < 32 then
-                                util.populateBee(parent1, sideConfig, 16, breeder, acclimatiserConfig)
+                        local parent = first.Princess and parent1 or second.Princess and parent2
+                        if not parent then
+                            if not util.convertPrincess(parent1, sideConfig, nil, breeder, acclimatiserConfig) then
+                                break
                             end
-                    end
-                    if flags["mutatron"] == true then
-                        local success = util.breedByMutatron(beeName, breedData, sideConfig, breeder, acclimatiserConfig)
-                        if not success then
-                            print("使用变异器育种 " .. beeName .. " 失败！重试中...")
-                            beeCount = util.listBeesInStorage(sideConfig) -- princess & drone killed, refresh beeCount
-                            goto retryMutation
+                            parent = parent1
                         end
-                    else
-                        util.breed(beeName, breedData, sideConfig, robotMode)
+                        if beeCount[parent].Drone < 32 then
+                            util.populateBee(parent, sideConfig, 16, breeder, acclimatiserConfig)
+                        end
+
+                        if flags["mutatron"] then
+                            success, reason = util.breedByMutatron(beeName, breedData, sideConfig, breeder, acclimatiserConfig)
+                        else
+                            success, reason = util.breed(beeName, breedData, sideConfig, robotMode, breeder, acclimatiserConfig)
+                        end
+                        if reason ~= "retry" or attempt > config.breedingRetryLimit then
+                            break
+                        end
+                        print("诱变失败，正在重新检查亲本库存。")
+                        beeCount = util.listBeesInStorage(sideConfig)
+                    end
+                    beeCount = util.listBeesInStorage(sideConfig)
+                    local result = beeCount[beeName]
+                    if not (result and result.Princess and result.Drone) then
+                        print("存储箱缺少 " .. beeName .. " 的公主蜂或雄蜂，育种计划尚未完成。")
+                        return
+                    end
+                    if reason == "skipped" then
+                        breedingChain[beeName] = nil
+                        bredBee = true
+                        goto continuePlan
+                    elseif not success then
+                        print("育种未完成，已停止推进计划。")
+                        return
                     end
                     if flags["completionist"] == true then
                         print("你的 " .. beeName .. " 蜜蜂已准备就绪！完成你的任务，将蜜蜂放回后输入ok继续！")
@@ -210,6 +228,7 @@ if programMode:lower() == "breed" then
                     bredBee = true
                     print("更新蜜蜂列表...")
                     beeCount = util.listBeesInStorage(sideConfig)
+                    ::continuePlan::
                 end
             end
         end
