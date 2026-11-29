@@ -34,19 +34,48 @@ local function testBreeding()
             local item = inventories[from][slot]
             if not item or (to == "scanner" and (inputBlocked or inventories[to][dest or 1])) then return 0 end
             inventories[from][slot] = nil
-            inventories[to][dest or 1] = item
+            if not dest and to == "breeder" then
+                dest = item.name == "Forestry:beeDroneGE" and 2 or 1
+            end
+            dest = dest or 1
+            if to == "output" then
+                while inventories[to][dest] do dest = dest + 1 end
+            end
+            inventories[to][dest] = item
             return amount
         end
     }
     local cfg = {
         offspringScanTimeout = 2,
+        imprintToleranceCycleLimit = 1,
         imprintToleranceAdjustmentLimit = 0,
+        port = 3001,
+        robotPort = 3000,
         blockBreakerRedstoneInterval = 0.1,
         slot = {scanner = {ToBeAcc = 10, TempAcc = 11, HumAcc = 12}},
         preference = {target = {"left", "right"}}
     }
+    local messages = {}
+    local modem = {address = "computer"}
+    modem.broadcast = function(port, command, id)
+        assert(port == 3000 and command == "check")
+        messages = {
+            {"modem_message", "computer", "other", 3001, 0, command, "old", true},
+            {"modem_message", "computer", "other", 3000, 0, command, id, true},
+            {"modem_message", "computer", "robot", 3001, 0, command, id, true},
+        }
+    end
+    modem.send = function(address, port, command, id, argument)
+        assert(address == "robot" and port == 3000 and command == "place" and argument == "Block (A)-2")
+        messages = {{"modem_message", "computer", "other", 3001, 0, command, id, true}}
+    end
     local modules = {
-        component = {transposer = transposer, list = function() return {} end,
+        event = {pull = function(timeout)
+            local message = table.remove(messages, 1)
+            if message then return table.unpack(message) end
+            t = t + timeout
+        end},
+        component = {transposer = transposer, modem = modem, list = function() return {modem = true} end,
             redstone = {setOutput = function(_, level)
                 if level == 15 then
                     pulses = pulses + 1
@@ -153,6 +182,20 @@ local function testBreeding()
     assert(generation == 2 and inventories.storage[1].individual.displayName == "target")
     assert(not inventories.storage[2] and not inventories.storage[4])
     assert(not util.breed("target", pair, side))
+
+    inventories.breeder, inventories.storage = {}, {[1] = bee("Princess", 1), [2] = bee("Drone", 1)}
+    local requested = false
+    sleepAction = function()
+        if inventories.breeder[1] and inventories.breeder[2] and not requested then
+            requested = true
+            inventories.breeder[1], inventories.breeder[2] = nil, nil
+            inventories.breeder[3], inventories.breeder[4] = bee("Princess", 1), bee("Drone", 2)
+        end
+    end
+    assert(not util.populateBee("target", side, 16) and requested)
+    assert(util.findRobot() == "robot")
+    local requestRobot = upvalue(util.findRobot, "requestRobot")
+    assert(not requestRobot("robot", "place", "Block (A)-2"))
 end
 
 local function testInstaller()

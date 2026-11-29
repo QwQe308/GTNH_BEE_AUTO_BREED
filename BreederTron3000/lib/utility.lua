@@ -643,7 +643,10 @@ local function findStockDrone(sideConfig, princess, beeName, preferMaxTolerance)
             end
         end
     end
-    return bestSlot, readStockBee(sideConfig, bestSlot, beeName, "Drone")
+    local best = readStockBee(sideConfig, bestSlot, beeName, "Drone")
+    if best then
+        return bestSlot, best
+    end
 end
 
 local function chooseToleranceDrone(sideConfig, princess, drone, outputSlot, beeName, stabiliseTolerance)
@@ -729,7 +732,7 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
         local adjusted = waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, missingTolerance)
         if stableParent and not adjusted then
             local nextPrincess, nextDrone, droneCount = getStableBrood(sideConfig, stableParent, beeName)
-            local total = stableStock + droneCount
+            local total = stableStock + (droneCount or 0)
             if nextPrincess and nextDrone and total > bestTotal and total < targetCount then
                 bestTotal, stalled = total, 0
                 print("繁殖进度: " .. total .. "/" .. targetCount .. "（批量扫描前）")
@@ -1242,8 +1245,12 @@ local function discardOldImprintDrones(sideConfig, side, princess, beeName)
         while true do
             local bee = transposer.getStackInSlot(side, slot)
             local name, beeType = utility.getItemName(bee)
-            if beeType ~= "Drone" or name ~= beeName or (species.uid and bee.individual.active and bee.individual.active.species.uid ~= species.uid)
-                or not (bee.individual.active and bee.individual.inactive) or isMatchingPair(princess, bee, beeName) then
+            if beeType ~= "Drone" or name ~= beeName or not (bee.individual.active and bee.individual.inactive) then
+                return
+            end
+            local droneSpecies = bee.individual.active.species
+            if not droneSpecies or (species.uid and droneSpecies.uid ~= species.uid)
+                or isMatchingPair(princess, bee, beeName) then
                 return
             end
             local moved = transferItem(side, sideConfig.garbage, bee.size, slot)
@@ -1298,7 +1305,12 @@ function utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, princ
             count = count + drone.size
             -- Use one drone for the cross and keep at least one in storage.
             if count >= 2 then
-                return firstSlot, readStockBee(sideConfig, firstSlot, beeName, "Drone")
+                local first = readStockBee(sideConfig, firstSlot, beeName, "Drone")
+                if first and utility.getBeePureness(beeName, first, species.uid) == 2
+                    and utility.isGeneticallyEquivalent(first, first, targetGenes, true) then
+                    return firstSlot, first
+                end
+                return
             end
         end
     end
@@ -1542,10 +1554,11 @@ end
 getBestReserve = function(beeName, sideConfig, targetGenes)
     return findReserve(sideConfig, -1, function(bee)
         local individual = bee.individual
-        if individual.active.species.name == beeName then
-            return utility.getGeneticScore(bee, targetGenes, individual.active.species, config.geneWeights)
-        elseif individual.inactive.species.name == beeName then
-            return utility.getGeneticScore(bee, targetGenes, individual.inactive.species, config.geneWeights)
+        local active, inactive = individual.active.species, individual.inactive.species
+        if active and active.name == beeName then
+            return utility.getGeneticScore(bee, targetGenes, active, config.geneWeights)
+        elseif inactive and inactive.name == beeName then
+            return utility.getGeneticScore(bee, targetGenes, inactive, config.geneWeights)
         end
         return -1
     end)
