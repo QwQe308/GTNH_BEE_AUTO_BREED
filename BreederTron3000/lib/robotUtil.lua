@@ -1,13 +1,12 @@
 local component = require("component")
 local robot = component.robot
 local invControl = component.inventory_controller
-local modem = component.modem
 local robotUtil = {}
 robotUtil.port = 3000
 robotUtil.computerPort = 3001
-function robotUtil.check(_)
+function robotUtil.check()
     print("正在回报状态。")
-    modem.broadcast(robotUtil.computerPort, true)
+    return true
 end
 
 function robotUtil.place(block)
@@ -30,7 +29,7 @@ function robotUtil.place(block)
         end
     end
     print(placed and "放置成功。" or "放置失败。")
-    modem.broadcast(robotUtil.computerPort, placed)
+    return placed
 end
 
 

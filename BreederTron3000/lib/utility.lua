@@ -1,11 +1,21 @@
 local component = require("component")
 local computer = require("computer")
-local config = require("config")
+local config = require("lib.config")
+local genes = require("lib.beeGenes")
 local filesystem = require("filesystem")
 local event = require("event")
 local os = require("os")
 local serialization = require("serialization")
-local utility = {}
+local utility = {
+    areGenesEqual = genes.areGenesEqual,
+    isGeneticallyEquivalent = genes.isGeneticallyEquivalent,
+    hasTargetGenes = genes.hasTargetGenes,
+    getBeePureness = genes.getBeePureness,
+}
+function utility.getGeneticScore(bee, targetGenes, speciesTarget, weightTable)
+    return genes.getGeneticScore(bee, targetGenes, speciesTarget, weightTable, config.activeBonus)
+end
+
 local transposer = component.transposer
 local modem = nil
 local lastRequirements = nil
@@ -34,8 +44,8 @@ function utility.checkOutputChest(sideConfig)
     local output = sideConfig.output
     for slot = 1, transposer.getInventorySize(output) do
         local item = transposer.getStackInSlot(output, slot)
-        local _, kind = utility.getItemName(item)
-        if kind then
+        local name = item and item.name
+        if name == "Forestry:beePrincessGE" or name == "Forestry:beeDroneGE" or name == "Forestry:beeQueenGE" then
             print(string.format("输出箱第 %d 槽仍有蜜蜂，请先取回上一轮的蜜蜂，再重新运行。", slot))
             return false
         end
@@ -43,7 +53,7 @@ function utility.checkOutputChest(sideConfig)
     return true
 end
 local indexedStorageSide, storageIndex
-local getBestReserve, getBestBreedReserve, dumpOutput, safeTransfer, cycleIsDone, IsBeeCycleStarted
+local getBestReserve, getBestBreedReserve, dumpOutput, safeTransfer, cycleIsDone, IsBeeCycleStarted, indexInTable
 
 local function getInventorySnapshot(side, size, readSlotsDirectly)
     local slots = {}
@@ -183,16 +193,17 @@ function utility.processBee(beeName, breeder, child)
         return table.unpack(parentPairs)
     else
         local preference = config.preference[beeName]
-        if preference == nil then
-            return utility.resolveConflict(beeName, parentPairs, child)
-        end
-        for _,pair in pairs(parentPairs) do
-            if (pair.allele1.name == preference[1] and pair.allele2.name == preference[2]) then
-                return pair 
+        if preference then
+            for _, pair in ipairs(parentPairs) do
+                local first, second = pair.allele1.name, pair.allele2.name
+                if (first == preference[1] and second == preference[2])
+                    or (first == preference[2] and second == preference[1]) then
+                    return pair
+                end
             end
         end
+        return utility.resolveConflict(beeName, parentPairs, child)
     end
-    return nil
 end
 
 function utility.resolveConflict(beeName, parentPairs, child)
@@ -205,7 +216,10 @@ function utility.resolveConflict(beeName, parentPairs, child)
 
     while(choice == nil or choice < 1 or choice > #parentPairs) do
         print("请选择正确的突变路线方案")
-        choice = io.read("*n")
+        choice = tonumber(assert(io.read(), "输入已结束，停止选择突变路线。"))
+        if choice and choice % 1 ~= 0 then
+            choice = nil
+        end
     end
 
     print("已选择：" .. parentPairs[choice].allele1.name .. " + " .. parentPairs[choice].allele2.name)
@@ -583,12 +597,24 @@ local function isMatchingPair(princess, drone, beeName)
         and utility.isGeneticallyEquivalent(princess, drone, princess.individual.active, false)
 end
 
+local function readStockBee(sideConfig, slot, beeName, kind)
+    if not slot then
+        return
+    end
+    local bee = transposer.getStackInSlot(sideConfig.storage, slot)
+    local species, beeType = utility.getItemName(bee)
+    if species == beeName and beeType == kind and bee.individual.active and bee.individual.inactive then
+        return bee
+    end
+    storageIndex = nil
+end
+
 local function countStockDrones(sideConfig, princess, beeName, limit)
     local stock = getStorageIndex(sideConfig)
     local total = 0
     for _, slot in ipairs(getBeeSlots(stock, beeName, "Drone")) do
-        local bee = stock.slots[slot]
-        if slot ~= stock.size and bee.individual.active and bee.individual.inactive and isMatchingPair(princess, bee, beeName) then
+        local bee = slot ~= stock.size and readStockBee(sideConfig, slot, beeName, "Drone")
+        if bee and isMatchingPair(princess, bee, beeName) then
             total = total + bee.size
             if limit and total >= limit then
                 break
@@ -608,8 +634,8 @@ local function findStockDrone(sideConfig, princess, beeName, preferMaxTolerance)
     local bestSlot, bestScore = nil, -1
     local stock = getStorageIndex(sideConfig)
     for _, slot in ipairs(getBeeSlots(stock, beeName, "Drone")) do
-        local bee = stock.slots[slot]
-        if slot ~= stock.size and bee.individual.active and bee.individual.inactive then
+        local bee = slot ~= stock.size and readStockBee(sideConfig, slot, beeName, "Drone")
+        if bee then
             local score = (preferMaxTolerance and getDroneToleranceRank(princess, bee, beeName) or 0) * 2
                 + (isMatchingPair(princess, bee, beeName) and 1 or 0)
             if score > bestScore then
@@ -617,7 +643,7 @@ local function findStockDrone(sideConfig, princess, beeName, preferMaxTolerance)
             end
         end
     end
-    return bestSlot, stock.slots[bestSlot]
+    return bestSlot, readStockBee(sideConfig, bestSlot, beeName, "Drone")
 end
 
 local function chooseToleranceDrone(sideConfig, princess, drone, outputSlot, beeName, stabiliseTolerance)
@@ -666,7 +692,11 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
         print("繁殖失败，无法找到纯合子的公主蜂和雄蜂")
         return
     end
-    local princess = transposer.getStackInSlot(sideConfig.storage, princessSlot)
+    local princess = readStockBee(sideConfig, princessSlot, beeName, "Princess")
+    if not princess then
+        print("留种公主蜂已被移走或尚未扫描。")
+        return false
+    end
     local genes = princess.individual.active
     if genes.fertility == 1 then
         print("该蜂种的繁殖力为 1，无法补充雄蜂。")
@@ -694,12 +724,15 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
     local stableParent = (not useAcclimatiser or countMaxTolerance(princess) == 4)
         and isMatchingPair(princess, drone, beeName) and princess
     local stableStock = stableParent and countStockDrones(sideConfig, stableParent, beeName)
-    for cycle = 1, config.imprintToleranceCycleLimit do
+    local bestTotal, stalled = stableStock or 0, 0
+    while stalled < config.imprintToleranceCycleLimit do
         local adjusted = waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, missingTolerance)
-        if stableParent and not adjusted and cycle < config.imprintToleranceCycleLimit then
+        if stableParent and not adjusted then
             local nextPrincess, nextDrone, droneCount = getStableBrood(sideConfig, stableParent, beeName)
-            if nextPrincess and nextDrone and stableStock + droneCount < targetCount then
-                print("繁殖进度: " .. (stableStock + droneCount) .. "/" .. targetCount .. "（批量扫描前）")
+            local total = stableStock + droneCount
+            if nextPrincess and nextDrone and total > bestTotal and total < targetCount then
+                bestTotal, stalled = total, 0
+                print("繁殖进度: " .. total .. "/" .. targetCount .. "（批量扫描前）")
                 safeTransfer(sideConfig.breeder, sideConfig.breeder, 1, nextDrone, "breeder", "breeder", 2)
                 safeTransfer(sideConfig.breeder, sideConfig.breeder, 1, nextPrincess, "breeder", "breeder", 1)
                 goto continue
@@ -737,7 +770,12 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
             total = total + countStockDrones(sideConfig, princess, beeName)
             local done = total >= targetCount and (not useAcclimatiser or countMaxTolerance(princess) == 4)
             print("繁殖进度: " .. total .. "/" .. targetCount)
-            if not done and cycle < config.imprintToleranceCycleLimit then
+            if total > bestTotal and (not useAcclimatiser or countMaxTolerance(princess) == 4) then
+                bestTotal, stalled = total, 0
+            else
+                stalled = stalled + 1
+            end
+            if not done and stalled < config.imprintToleranceCycleLimit then
                 local droneSide, nextDroneSlot, droneContainer, nextDrone = chooseToleranceDrone(
                     sideConfig, princess, offspring[bestDroneOutput], bestDroneOutput, beeName, useAcclimatiser)
                 missingTolerance = useAcclimatiser and getMissingTolerance(princess, nextDrone)
@@ -746,7 +784,7 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
                 safeTransfer(droneSide, sideConfig.breeder, 1, nextDroneSlot, droneContainer, "breeder")
                 safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessOutput, "output", "breeder")
             end
-            storeStableOffspring(sideConfig, offspring, cycle == config.imprintToleranceCycleLimit and bestDroneOutput or nil)
+            storeStableOffspring(sideConfig, offspring, stalled == config.imprintToleranceCycleLimit and bestDroneOutput or nil)
             stableStock = not done and stableParent and countStockDrones(sideConfig, stableParent, beeName)
             if done then
                 print("扫描完成， " .. beeName .. " 种群的蜜蜂已被送回存储箱")
@@ -760,7 +798,38 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
 end
 
 
-function utility.breed(beeName, breedData, sideConfig, robotMode, breeder, acclimatiserConfig, restarts)
+local robotRequestId = 0
+local function requestRobot(address, command, argument)
+    robotRequestId = robotRequestId + 1
+    local id = tostring(computer.uptime()) .. "/" .. robotRequestId
+    if address then
+        modem.send(address, config.robotPort, command, id, argument)
+    else
+        modem.broadcast(config.robotPort, command, id)
+    end
+    local deadline = computer.uptime() + 5
+    local remaining = deadline - computer.uptime()
+    while remaining > 0 do
+        local signal, receiver, sender, port, _, reply, replyId, success =
+            event.pull(remaining, "modem_message")
+        if not signal then
+            break
+        end
+        if receiver == modem.address and port == config.port and (not address or address == sender)
+            and reply == command and replyId == id and type(success) == "boolean" then
+            return success, sender
+        end
+        remaining = deadline - computer.uptime()
+    end
+    return false
+end
+
+function utility.findRobot()
+    local found, address = requestRobot(nil, "check")
+    return found and address or nil
+end
+
+function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig, restarts)
     print("正在尝试杂交 " .. beeName .. " 的蜜蜂.")
     local basePrincessSlot, baseDroneSlot = utility.findPair(breedData, sideConfig)
     if basePrincessSlot == -1 or baseDroneSlot == -1 then
@@ -795,18 +864,15 @@ function utility.breed(beeName, breedData, sideConfig, robotMode, breeder, accli
     if next(requirements) ~= nil then
         print("该目标种群的突变有如下特殊要求：")
         for _, req in pairs(requirements) do
-            local foundationBlock = req:match("Requires ([a-zA-Z ]+) as a foundation")
-            if foundationBlock and req:match("^Requires [a-zA-Z ]+ as a foundation%.?$") then
+            local foundationBlock = req:match("^Requires (.+) as a foundation%.?$")
+            if foundationBlock then
                 print("突变条件：蜂箱下方需要放置 " .. foundationBlock .. " 作为基底。")
             else
                 print("突变条件：" .. req)
             end
-            if robotMode and foundationBlock ~= nil then
+            if robotAddress and foundationBlock then
                 print("正在让机器人放置：" .. foundationBlock)
-                modem.broadcast(config.robotPort, "place " .. foundationBlock)
-                os.sleep(0.5)
-                local _, _, _, _, _, actionTaken = event.pull("modem_message")
-                if actionTaken  == true then
+                if requestRobot(robotAddress, "place", foundationBlock) then
                     print("机器人已放置：" .. foundationBlock)
                     botPlaced = true
                 else
@@ -818,17 +884,23 @@ function utility.breed(beeName, breedData, sideConfig, robotMode, breeder, accli
             print("机器人已处理全部突变条件，继续育种。")
         else
             --询问用户是否满足条件
-            if lastRequirements ~= requirements then
+            local sorted = {}
+            for _, requirement in pairs(requirements) do
+                sorted[#sorted + 1] = requirement
+            end
+            table.sort(sorted)
+            local requirementKey = table.concat(sorted, "\n")
+            if lastRequirements ~= requirementKey then
                 print("请输入ok以代表你已经确认其满足上述条件，或者输入skip跳过本次育种（然后你自己去其它地方完成该育种）")
                 local ans = io.read()
-                while type(ans) ~= "string" or ans == "" do
+                while ans and ans ~= "ok" and ans ~= "skip" do
                     print("请输入ok以代表你已经确认其满足上述条件，或者输入skip跳过本次育种（然后你自己去其它地方完成该育种）")
                     ans = io.read()
                 end
-                if ans == "skip" then
-                    return false, "skipped"
+                if ans ~= "ok" then
+                    return false, ans == "skip" and "skipped" or nil
                 end
-                lastRequirements = requirements
+                lastRequirements = requirementKey
             else
                 print("你上次已经确认过相同的突变条件，不再向你确认")
             end
@@ -954,7 +1026,7 @@ function utility.breed(beeName, breedData, sideConfig, robotMode, breeder, accli
                     return false
                 end
                 utility.populateBee(basePrincessSpecies, sideConfig, 16, breeder, acclimatiserConfig)
-                return utility.breed(beeName, breedData, sideConfig, robotMode, breeder, acclimatiserConfig, (restarts or 0) + 1)
+                return utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig, (restarts or 0) + 1)
             end
         end
         ::continue::
@@ -1164,17 +1236,20 @@ local function discardOldImprintDrones(sideConfig, side, princess, beeName)
     local slots = stock and stock.slots or getInventorySnapshot(side, transposer.getInventorySize(side))
     local species = princess.individual.active.species
     local function discardIfOld(slot)
-        local bee = slots[slot]
-        local name, beeType = utility.getItemName(bee)
-        local individual = bee.individual
-        if (not stock or slot ~= stock.size) and beeType == "Drone" and name == beeName and individual.active and individual.inactive then
-            local droneSpecies = individual.active.species
-            if (not species.uid or (droneSpecies and droneSpecies.uid == species.uid))
-                and not isMatchingPair(princess, bee, beeName) then
-                repeat
-                    safeTransfer(side, sideConfig.garbage, bee.size, slot, isStorage and "storage" or "output", "garbage")
-                    bee = transposer.getStackInSlot(side, slot)
-                until not bee
+        if stock and slot == stock.size then
+            return
+        end
+        while true do
+            local bee = transposer.getStackInSlot(side, slot)
+            local name, beeType = utility.getItemName(bee)
+            if beeType ~= "Drone" or name ~= beeName or (species.uid and bee.individual.active and bee.individual.active.species.uid ~= species.uid)
+                or not (bee.individual.active and bee.individual.inactive) or isMatchingPair(princess, bee, beeName) then
+                return
+            end
+            local moved = transferItem(side, sideConfig.garbage, bee.size, slot)
+            if moved == 0 then
+                print("杂物箱暂时无法接收旧雄蜂，请腾出空间。")
+                os.sleep(recoveryPollInterval)
             end
         end
     end
@@ -1192,7 +1267,7 @@ end
 function utility.hasImprintedPair(beeName, sideConfig, targetGenes, princess, countLimit)
     if not princess then
         local stock = getStorageIndex(sideConfig)
-        princess = stock.slots[getBeeSlots(stock, beeName, "Princess")[1]]
+        princess = readStockBee(sideConfig, getBeeSlots(stock, beeName, "Princess")[1], beeName, "Princess")
     end
     if princess and princess.individual.active and princess.individual.inactive
         and utility.isGeneticallyEquivalent(princess, princess, targetGenes, true) then
@@ -1205,7 +1280,7 @@ end
 function utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, princess)
     local stock = getStorageIndex(sideConfig)
     if not princess then
-        princess = stock.slots[getBeeSlots(stock, beeName, "Princess")[1]]
+        princess = readStockBee(sideConfig, getBeeSlots(stock, beeName, "Princess")[1], beeName, "Princess")
     end
     if not (princess and princess.individual and princess.individual.active) then
         return
@@ -1213,8 +1288,8 @@ function utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, princ
     local species = princess.individual.active.species
     local count, firstSlot = 0, nil
     for _, slot in ipairs(getBeeSlots(stock, beeName, "Drone")) do
-        local drone = stock.slots[slot]
-        if slot ~= stock.size and drone.individual.active and drone.individual.inactive
+        local drone = slot ~= stock.size and readStockBee(sideConfig, slot, beeName, "Drone")
+        if drone
             and utility.getBeePureness(beeName, drone) == 2
             and (not species.uid or (drone.individual.active.species.uid == species.uid
                 and drone.individual.inactive.species.uid == species.uid))
@@ -1223,18 +1298,24 @@ function utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, princ
             count = count + drone.size
             -- Use one drone for the cross and keep at least one in storage.
             if count >= 2 then
-                return firstSlot, stock.slots[firstSlot]
+                return firstSlot, readStockBee(sideConfig, firstSlot, beeName, "Drone")
             end
         end
     end
 end
 
+local function templateMatches(bee, genes)
+    local _, kind = utility.getItemName(bee)
+    return kind == "Drone" and bee.individual.active and (not genes
+        or utility.areGenesEqual({active = genes, inactive = bee.individual.active}))
+end
+
 function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder, acclimatiserConfig)
     local stock = getStorageIndex(sideConfig)
     local size = stock.size
-    local templateDrone = stock.slots[size]
-    if templateDrone == nil then
-        print("找不到模板雄蜂。请将模板雄蜂放入存储箱最后一格。")
+    local templateDrone = transposer.getStackInSlot(sideConfig.storage, size)
+    if not templateMatches(templateDrone, templateGenes) then
+        print("找不到与本次目标基因相符的已扫描模板雄蜂。请检查存储箱最后一格。")
         return false
     end
 
@@ -1244,7 +1325,11 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
         return false
     end
 
-    local basePrincess = stock.slots[basePrincessSlot]
+    local basePrincess = readStockBee(sideConfig, basePrincessSlot, beeName, "Princess")
+    if not basePrincess then
+        print("原公主蜂已被移走或尚未扫描，请检查存储箱。")
+        return false
+    end
     if templateGenes == nil then
         templateGenes = templateDrone.individual.active
     end
@@ -1281,25 +1366,10 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     safeTransfer(sideConfig.storage, sideConfig.breeder, 1, firstDroneSlot, "storage", "breeder")
     local missingTolerance = stabiliseTolerance and getMissingTolerance(basePrincess, firstDrone)
     
-    local isImprinted = false
-    local princess = nil
-    local princessScore = 0
-    local PrincessSlot = nil
-    local bestDrone = nil
-    local bestDroneScore = -1
-    local bestDroneSlot = nil
-
-    local bestReserveDrone = nil
-    local bestReserveScore = -1
-    local bestReserveSlot = nil
-    while not isImprinted do
-        local bestDroneTolerance = -1
-        princessScore = 0
-        princessPureness = 0
-        princessSlot = nil
-        bestDroneScore = -1
-        bestDronePureness = 0
-        bestDroneSlot = nil
+    while true do
+        local princess, princessSlot, bestDrone, bestDroneSlot
+        local princessScore, princessPureness = 0, 0
+        local bestDroneScore, bestDronePureness, bestDroneTolerance = -1, 0, -1
         waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, missingTolerance)
         print("正在扫描……")
         local offspring = getScannedOffspring(sideConfig)
@@ -1374,10 +1444,10 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
         if (not stabiliseTolerance or pairHasMaxTolerance) and tostring(geneticSum) == tostring(config.targetSum*2)
             and isMatchingPair(princess, bestDrone, beeName) then
             print("基因压印成功。")
+            discardOldImprintDrones(sideConfig, sideConfig.storage, princess, beeName)
             storeRecoveredBee(sideConfig, princessSlot, princess.size)
             storeRecoveredBee(sideConfig, bestDroneSlot, bestDrone.size)
             print("基因压印蜜蜂已移至存储箱。")
-            discardOldImprintDrones(sideConfig, sideConfig.storage, princess, beeName)
             discardOldImprintDrones(sideConfig, sideConfig.output, princess, beeName)
             storeStableOffspring(sideConfig, offspring)
             return true
@@ -1396,10 +1466,12 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                     print("现有亲本无法繁育出目标基因，改用模板雄蜂。")
                     nextDroneSlot = size
                     nextDrone = transposer.getStackInSlot(sideConfig.storage, size)
-                    while not nextDrone do
-                        print("模板雄蜂已用完，请补充。")
-                        os.sleep(5)
-                        nextDrone = transposer.getStackInSlot(sideConfig.storage, size)
+                    if not templateMatches(nextDrone, templateGenes) then
+                        print("请补充与本轮目标基因相符的已扫描模板雄蜂。")
+                        repeat
+                            os.sleep(5)
+                            nextDrone = transposer.getStackInSlot(sideConfig.storage, size)
+                        until templateMatches(nextDrone, templateGenes)
                     end
                 end
                 missingTolerance = stabiliseTolerance and getMissingTolerance(princess, nextDrone)
@@ -1493,138 +1565,18 @@ dumpOutput = function(sideConfig, scanCount, additionalSlot)
         safeTransfer(sideConfig.output, sideConfig.garbage, 64, additionalSlot, "output", "garbage")
     end
 end
-function utility.hasTargetGenes(princess, drone, targetGenes, adjustTolerance)
-    for gene, value in pairs(targetGenes) do
-        if gene == "species" or (adjustTolerance and (gene == "temperatureTolerance" or gene == "humidityTolerance")) then
-        elseif type(value) == "table" then
-            for tName, tValue in pairs(value) do
-                if princess.individual.active[gene][tName] ~= tValue and drone.individual.active[gene][tName] ~= tValue and 
-                    princess.individual.inactive[gene][tName] ~= tValue and drone.individual.inactive[gene][tName] ~= tValue then
-                    return false
-                end
-            end
-        else
-            if princess.individual.active[gene] ~= value and princess.individual.inactive[gene] ~= value and
-                drone.individual.active[gene] ~= value and drone.individual.inactive[gene] ~= value then
-                return false
-            end
-        end
-    end
-    return true
-end
-function utility.getBeePureness(beeName, bee, uid)
-    local individual = bee and bee.individual
-    local active = individual and individual.active and individual.active.species
-    local inactive = individual and individual.inactive and individual.inactive.species
-    local pureness = 0
-    if active and active.name == beeName and (not uid or active.uid == uid) then
-        pureness = pureness + 1
-    end
-    if inactive and inactive.name == beeName and (not uid or inactive.uid == uid) then
-        pureness = pureness + 1
-    end
-    return pureness
-end
-function utility.getGeneticScore(bee, targetGenes, speciesTarget, weightTable)
-    local geneticScore = 0
-    for gene, value in pairs(targetGenes) do
-        local weight = weightTable[gene]
-        local bonusExp = 1
-        if gene == "species" then
-            bonusExp = 0
-            value = speciesTarget
-        end
-        if weight ~= nil then
-            if type(value) == "table" then
-                local matchesActive = true
-                local matchesInactive = true
-                for tName, tValue in pairs(value) do
-                    if bee.individual.active[gene][tName] ~= tValue then
-                        matchesActive = false
-                    end
-                    if bee.individual.inactive[gene][tName] ~= tValue then
-                        matchesInactive = false
-                    end
-                end
-                if matchesActive then
-                    geneticScore = geneticScore + weight*(config.activeBonus^bonusExp)
-                end
-                if matchesInactive then
-                    geneticScore = geneticScore + weight
-                end
-            else
-                if bee.individual.active[gene] == value then
-                    geneticScore = geneticScore + weight*(config.activeBonus^bonusExp)
-                end
-                if bee.individual.inactive[gene] == value then
-                    geneticScore = geneticScore + weight
-                end
-            end
-        end
-    end
-    return geneticScore
-end
-function utility.dumpBreeder(sideConfig, scanDrones)
-    local dumpedBees = 0
-    for i=3,9 do
-        local item = transposer.getStackInSlot(sideConfig.breeder, i)
-        if item ~= nil then
-            local name,type = utility.getItemName(item)
-            if type ~= "Princess" and type ~= "Drone" then
-                safeTransfer(sideConfig.breeder, sideConfig.garbage, 64, i, "breeder", "garbage")
-            else
-                if scanDrones or type == "Princess" then
-                    dumpedBees = dumpedBees + 1
-                    safeTransfer(sideConfig.breeder, sideConfig.scanner, 64, i, "breeder", "scanner")
-                else
-                    safeTransfer(sideConfig.breeder, sideConfig.garbage, 64, i, "breeder", "garbage")
-                end
-            end
-        end
-    end
-    return dumpedBees
-end
-function utility.isGeneticallyEquivalent(princess, drone, targetGenes, omitSpecies)
-    for gene, value in pairs(targetGenes) do
-        if gene == "species" and omitSpecies then
-        elseif type(value) == "table" then
-            for tName, tValue in pairs(value) do
-                if princess.individual.active[gene][tName] ~= tValue then
-                    return false
-                end
-                if princess.individual.inactive[gene][tName] ~= tValue then
-                    return false
-                end
-                if drone.individual.active[gene][tName] ~= tValue then
-                    return false
-                end
-                if drone.individual.inactive[gene][tName] ~= tValue then
-                    return false
-                end
-            end
-        else
-            if princess.individual.active[gene] ~= value then
-                return false
-            end
-            if princess.individual.inactive[gene] ~= value then
-                return false
-            end
-            if drone.individual.active[gene] ~= value then
-                return false
-            end
-            if drone.individual.inactive[gene] ~= value then
-                return false
-            end
-        end
-    end
-    return true
-end
-
 function utility.findBeeWithType(targetName, targetType, sideConfig)
     if sideConfig.storage == indexedStorageSide then
         local stock = getStorageIndex(sideConfig)
-        local slot = getBeeSlots(stock, targetName, targetType)[1]
-        return slot or -1, stock.slots[slot]
+        for _, slot in ipairs(getBeeSlots(stock, targetName, targetType)) do
+            if slot ~= stock.size then
+                local bee = readStockBee(sideConfig, slot, targetName, targetType)
+                if bee then
+                    return slot, bee
+                end
+            end
+        end
+        return -1
     end
     local size = transposer.getInventorySize(sideConfig.storage)
     for i=1,size do
@@ -1651,19 +1603,24 @@ function utility.findPair(pair, sideConfig)
         local item = transposer.getStackInSlot(sideConfig.storage,i)
         if item ~= nil then
             local species, type = utility.getItemName(item)
+            local individual = item.individual
+            local active = individual and individual.active and individual.active.species
+            local uid = active and active.uid
+            local first = species == pair.allele1.name and (not uid or not pair.allele1.uid or uid == pair.allele1.uid)
+            local second = species == pair.allele2.name and (not uid or not pair.allele2.uid or uid == pair.allele2.uid)
             if type == "Drone" then
-                if species == pair.allele1.name then
+                if first then
                     drone1 = i
                 end
-                if species == pair.allele2.name then
+                if second then
                     drone2 = i
                 end
             end
             if type == "Princess" then
-                if species == pair.allele1.name then
+                if first then
                     princess1 = i
                 end
-                if species == pair.allele2.name then
+                if second then
                     princess2 = i
                 end
             end
@@ -1681,7 +1638,20 @@ end
 function utility.findPairString(bee1, bee2, sideConfig)
     if bee1 == bee2 and sideConfig.storage == indexedStorageSide then
         local stock = getStorageIndex(sideConfig)
-        return getBeeSlots(stock, bee1, "Princess")[1] or -1, getBeeSlots(stock, bee1, "Drone")[1] or -1
+        local princess, drone
+        for _, slot in ipairs(getBeeSlots(stock, bee1, "Princess")) do
+            if readStockBee(sideConfig, slot, bee1, "Princess") then
+                princess = slot
+                break
+            end
+        end
+        for _, slot in ipairs(getBeeSlots(stock, bee1, "Drone")) do
+            if slot ~= stock.size and readStockBee(sideConfig, slot, bee1, "Drone") then
+                drone = slot
+                break
+            end
+        end
+        return princess or -1, drone or -1
     end
     local size = transposer.getInventorySize(sideConfig.storage)
     local princess1 = nil
@@ -1749,8 +1719,13 @@ end
 function utility.checkPrincess(sideConfig, beeName, speciesUid)
     for slot = 3, 9 do
         local item = transposer.getStackInSlot(sideConfig.breeder, slot)
-        local _, kind = utility.getItemName(item)
+        local species, kind = utility.getItemName(item)
         if kind == "Princess" then
+            local individual = item.individual
+            if (individual.active and individual.inactive) or (species and species ~= beeName) then
+                safeTransfer(sideConfig.breeder, sideConfig.output, 1, slot, "breeder", "output", 1)
+                return utility.getBeePureness(beeName, item, speciesUid) == 2, 1
+            end
             print("正在扫描公主蜂")
             safeTransfer(sideConfig.breeder, sideConfig.scanner, 1, slot, "breeder", "scanner")
             local princess = waitForScannedBee(sideConfig, 1)
@@ -1759,22 +1734,6 @@ function utility.checkPrincess(sideConfig, beeName, speciesUid)
     end
     return false
 end
-
-function utility.areGenesEqual(geneTable)
-    for gene,value in pairs(geneTable.active) do
-        if type(value) == "table" then
-            for name,tValue in pairs(value) do
-                if geneTable.inactive[gene][name] ~= tValue then
-                    return false
-                end
-            end
-        elseif value ~= geneTable.inactive[gene] then
-            return false
-        end
-    end
-    return true
-end
-
 
 local containerNames = {
     ["storage"] = "存储箱",
@@ -1792,78 +1751,35 @@ function utility.getOrCreateSideConfig()
     end
     local directionNames = {"下", "上", "北", "南", "西", "东"}
     local directions = {"down","up","north","south","west","east"}
-    local remainingDirections = {"down","up","north","south","west","east"}
-    local configOrder = {"storage","scanner","output","garbage"}
     local newConfig = {}
+    local function readDirections(containers)
+        local used = {}
+        for _, container in ipairs(containers) do
+            print(string.format("请输入%s所在方向的编号：", containerNames[container]))
+            for i, name in ipairs(directionNames) do
+                if not used[i] then
+                    print(string.format("%d. %s", i, name))
+                end
+            end
+            while true do
+                local answer = assert(io.read(), "输入已结束，未保存配置。")
+                local index = tonumber(answer) or indexInTable(directions, answer:lower())
+                if index % 1 == 0 and index >= 1 and index <= #directions and not used[index] then
+                    newConfig[container], used[index] = index - 1, true
+                    break
+                end
+                print("无法识别输入，请重试。")
+            end
+        end
+    end
 
     print("首次运行，请配置容器方向。")
     print("以下方向均以转运器为基准。")
+    readDirections({"storage", "scanner", "output", "garbage"})
 
-    for _,container in pairs(configOrder) do
-        print(string.format("请输入%s所在方向的编号：", containerNames[container]))
-        for i,direction in pairs(directions) do
-            if indexInTable(remainingDirections, direction) ~= 0 then
-                print(string.format("%d. %s", i, directionNames[i]))
-            end
-        end
-        local answeredCorrectly = false
-        while not answeredCorrectly do
-            local answer = io.read("*n")
-            if tonumber(answer) ~= nil then
-                answer = tonumber(answer)
-                if answer >= 1 and answer <= #directions then --Check if answer within bounds
-                    newConfig[container] = answer - 1
-                    table.remove(remainingDirections, indexInTable(remainingDirections, directions[answer]))
-                    answeredCorrectly = true
-                end
-            else
-                local index = indexInTable(directions, string.lower(answer))
-                if index ~= 0 then
-                    newConfig[container] = index - 1
-                    table.remove(remainingDirections, indexInTable(remainingDirections, answer))
-                    answeredCorrectly = true
-                end
-            end
-            if not answeredCorrectly then
-                print("无法识别输入，请重试。")
-            end
-        end
-    end
-
-    remainingDirections = {"down","up","north","south","west","east"}
-    configOrder = {"apiaryBreaker","acclimatiserBreaker"}
     print("请配置红石 I/O 的输出方向。无需使用红石控制时可任选方向。")
     print("以下方向均以红石 I/O 为基准。")
-    for _,container in pairs(configOrder) do
-        print(string.format("请输入%s所在方向的编号：", containerNames[container]))
-        for i,direction in pairs(directions) do
-            if indexInTable(remainingDirections, direction) ~= 0 then
-                print(string.format("%d. %s", i, directionNames[i]))
-            end
-        end
-        local answeredCorrectly = false
-        while not answeredCorrectly do
-            local answer = io.read("*n")
-            if tonumber(answer) ~= nil then
-                answer = tonumber(answer)
-                if answer >= 1 and answer <= #directions then --Check if answer within bounds
-                    newConfig[container] = answer - 1
-                    table.remove(remainingDirections, indexInTable(remainingDirections, directions[answer]))
-                    answeredCorrectly = true
-                end
-            else
-                local index = indexInTable(directions, string.lower(answer))
-                if index ~= 0 then
-                    newConfig[container] = index - 1
-                    table.remove(remainingDirections, indexInTable(remainingDirections, answer))
-                    answeredCorrectly = true
-                end
-            end
-            if not answeredCorrectly then
-                print("无法识别输入，请重试。")
-            end
-        end
-    end
+    readDirections({"apiaryBreaker", "acclimatiserBreaker"})
 
     print("正在创建 sideConfig.lua……")
     local file = filesystem.open("/home/sideConfig.lua", "w")
@@ -1890,7 +1806,7 @@ function utility.getOrCreateAcclimatiserConfig()
     local getUseAcclimatiser = function ()
         local answer = nil
         while answer == nil do
-            answer = io.read("*l")
+            answer = assert(io.read(), "输入已结束，未保存配置。")
             if string.lower(answer) ~= "y" and string.lower(answer) ~= "n" then
                 print("输入无效，请输入 y 或 n。")
                 answer = nil
@@ -1910,8 +1826,8 @@ function utility.getOrCreateAcclimatiserConfig()
             print("干燥：-1")
             print("普通：0")
             print("潮湿：1")
-            answer = io.read("*n")
-            if answer < -1 or answer > 1 then
+            answer = tonumber(assert(io.read(), "输入已结束，未保存配置。"))
+            if not answer or answer % 1 ~= 0 or answer < -1 or answer > 1 then
                 print("输入无效。")
                 answer = nil
             end
@@ -1930,8 +1846,8 @@ function utility.getOrCreateAcclimatiserConfig()
             print("温暖：1")
             print("炎热：2")
             print("地狱：3")
-            answer = io.read("*n")
-            if answer < -2 or answer > 3 then
+            answer = tonumber(assert(io.read(), "输入已结束，未保存配置。"))
+            if not answer or answer % 1 ~= 0 or answer < -2 or answer > 3 then
                 print("输入无效。")
                 answer = nil
             end
@@ -1944,8 +1860,8 @@ function utility.getOrCreateAcclimatiserConfig()
         while answer == nil do
             print("请输入适应性调整器的超时秒数：")
             print("超时后将拆除调整器以取回蜂后。")
-            answer = io.read("*n")
-            if answer < 0 then
+            answer = tonumber(assert(io.read(), "输入已结束，未保存配置。"))
+            if not answer or answer % 1 ~= 0 or answer < 0 then
                 print("输入无效。")
                 answer = nil
             end
@@ -2081,13 +1997,15 @@ local function findRecoveredQueen(sideConfig, recovery)
     return queenSlot, pendingScan or next(recovery.scans) ~= nil
 end
 
-local function waitForQueenOutput(sideConfig, recovery, timeout)
+local function waitForQueenOutput(sideConfig, recovery, timeout, requireScanned)
     local elapsedSeconds = 0
     local recoveryDeadline = (timeout or 0) + config.offspringScanTimeout
-    local warned = false
+    local queenWarned, scanWarned = false, false
     while true do
         local slot, pendingScan = findRecoveredQueen(sideConfig, recovery)
-        if slot and not pendingScan then
+        local queen = requireScanned and slot and transposer.getStackInSlot(sideConfig.output, slot)
+        local unreadable = requireScanned and slot and not (queen and queen.individual.active and queen.individual.inactive)
+        if slot and not pendingScan and not unreadable then
             return slot
         end
         if not slot and timeout and elapsedSeconds >= timeout then
@@ -2097,15 +2015,16 @@ local function waitForQueenOutput(sideConfig, recovery, timeout)
             component.redstone.setOutput(sideConfig.acclimatiserBreaker, 0)
             timeout = nil
         end
-        if not warned and elapsedSeconds >= recoveryDeadline then
-            if not slot then
+        if elapsedSeconds >= recoveryDeadline then
+            if not slot and not queenWarned and not requireScanned then
                 print("未收到蜂后，请检查拆除装置与输送，并把本轮蜂后手动放回输出箱。")
+                queenWarned = true
             end
-            if pendingScan then
+            if (pendingScan or (requireScanned and (not slot or unreadable))) and not scanWarned then
                 print(scanTimeoutMessage)
-                print("正在等待随蜂后回收的蜜蜂完成扫描。")
+                print("请将本轮已扫描的蜂后及回收蜜蜂放回输出箱。")
+                scanWarned = true
             end
-            warned = true
         end
         os.sleep(recoveryPollInterval)
         elapsedSeconds = elapsedSeconds + 1
@@ -2152,10 +2071,10 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
     safeTransfer(sideConfig.output, sideConfig.scanner, 1, queenSlot, "output", "ToBeAcc", pendingSlot)
 
     local bee = transposer.getStackInSlot(sideConfig.scanner, pendingSlot)
-    if bee.individual ~= nil and bee.individual.active == nil then
+    if not (bee.individual and bee.individual.active and bee.individual.inactive) then
         print("蜂后尚未扫描，正在送往扫描仪。")
         safeTransfer(sideConfig.scanner, sideConfig.scanner, 1, pendingSlot, "ToBeAcc", "scanner", 1)
-        queenSlot = waitForQueenOutput(sideConfig, recovery)
+        queenSlot = waitForQueenOutput(sideConfig, recovery, nil, true)
         safeTransfer(sideConfig.output, sideConfig.scanner, 1, queenSlot, "output", "ToBeAcc", pendingSlot)
     end
     local temperatureOK = adjustQueenTolerance(sideConfig, acclimatiserConfig, "temperatureTolerance",
@@ -2176,8 +2095,15 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
         print("本轮调整结束。正在送回蜂箱繁育，下一轮将按子代的耐受基因选配。")
     end
     local _, pendingScan = findRecoveredQueen(sideConfig, recovery)
+    local deadline = computer.uptime() + config.offspringScanTimeout
+    local warned = false
     while pendingScan do
-        os.sleep(1)
+        if not warned and computer.uptime() >= deadline then
+            print(scanTimeoutMessage)
+            print("正在等待随蜂后回收的蜜蜂完成扫描。")
+            warned = true
+        end
+        os.sleep(recoveryPollInterval)
         _, pendingScan = findRecoveredQueen(sideConfig, recovery)
     end
     safeTransfer(sideConfig.scanner, sideConfig.breeder, 1, pendingSlot, "scanner", "breeder")
@@ -2295,7 +2221,7 @@ safeTransfer = function(sideIn, sideOut, amount, slot, sideInName, sideOutName, 
     end
 end
 
-function indexInTable(tbl, target)
+indexInTable = function(tbl, target)
     for i,value in pairs(tbl) do
         if value == target then
             return i

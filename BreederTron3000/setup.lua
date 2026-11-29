@@ -36,19 +36,101 @@ local function download(url, path)
     return (ok == true or ok == 0) and filesystem.exists(path)
 end
 
-if filesystem.exists(stage) then
-    io.stderr:write("发现未清理的安装目录 " .. stage .. "。请先检查其中的旧脚本备份。\n")
-    return 1
-end
-local made, reason = filesystem.makeDirectory(stage)
-if not made then
-    io.stderr:write("无法创建安装目录：" .. tostring(reason) .. "\n")
-    return 1
+local versionFile = robot and ".breedertron-robot-version" or ".breedertron-version"
+local scripts = robot and {"lib/robotUtil.lua", "robot.lua"} or {"lib/config.lua", "lib/beeGenes.lua", "lib/utility.lua", "BreederTron3000.lua"}
+local journal = staged("journal")
+local committed = staged("committed")
+
+local function removeIfPresent(path)
+    if filesystem.exists(path) then
+        assert(filesystem.remove(path), "无法清理 " .. path)
+    end
 end
 
-local versionFile = robot and ".breedertron-robot-version" or ".breedertron-version"
-local scripts = robot and {"lib/robotUtil.lua", "robot.lua"} or {"lib/config.lua", "lib/utility.lua", "BreederTron3000.lua"}
-local changes = {}
+local function mark(path)
+    assert(filesystem.makeDirectory(path), "无法写入安装状态 " .. path)
+end
+
+local function readJournal()
+    local paths = {}
+    for path in readFile(journal):gmatch("[^\n]+") do
+        assert(path:match("^[%w._-]+%.lua$") or path:match("^lib/[%w._-]+%.lua$")
+            or path == ".breedertron-version" or path == ".breedertron-robot-version",
+            "安装记录包含无效路径：" .. path)
+        paths[#paths + 1] = path
+    end
+    assert(#paths > 0, "安装记录为空。")
+    return paths
+end
+
+local function preserveOldConfig()
+    local source = staged("old-1")
+    local path = filesystem.concat(root, "lib/config.lua")
+    if not filesystem.exists(source) or readFile(source) == readFile(path) then
+        return
+    end
+    local backup = path .. ".previous"
+    local suffix = 1
+    while filesystem.exists(backup) do
+        backup = path .. ".previous." .. suffix
+        suffix = suffix + 1
+    end
+    moveFile(source, backup)
+    print("上一版脚本配置已备份到 " .. backup)
+end
+
+local function finishInstall()
+    local paths = filesystem.exists(journal) and readJournal()
+    if paths then
+        if filesystem.exists(committed) then
+            if paths[1] == "lib/config.lua" then
+                preserveOldConfig()
+            end
+        else
+            for index = #paths, 1, -1 do
+                local target = filesystem.concat(root, paths[index])
+                local backup = staged("old-" .. index)
+                if filesystem.exists(backup) then
+                    removeIfPresent(target)
+                    moveFile(backup, target)
+                elseif filesystem.exists(staged("missing-" .. index)) then
+                    removeIfPresent(target)
+                end
+            end
+        end
+    end
+    local names = {}
+    for entry in filesystem.list(stage) do
+        local name = entry:gsub("/$", "")
+        if not paths then
+            -- Legacy staging directories may contain backups without a journal.
+            assert(not name:match("^old%-"), "发现旧版安装器的备份，请先检查 " .. stage)
+        end
+        if name ~= "journal" and name ~= "committed" then
+            assert(name:match("^new%-%d+$") or name:match("^old%-%d+$")
+                or name:match("^missing%-%d+$") or name == "branch.json" or name == "journal.tmp",
+                "安装暂存目录中有未知文件：" .. name)
+            names[#names + 1] = name
+        end
+    end
+    for _, name in ipairs(names) do
+        removeIfPresent(staged(name))
+    end
+    removeIfPresent(journal)
+    removeIfPresent(committed)
+    removeIfPresent(stage)
+end
+
+if filesystem.exists(stage) then
+    local recovered, failure = pcall(finishInstall)
+    if not recovered then
+        io.stderr:write("无法恢复上一次安装：" .. tostring(failure) .. "\n")
+        return 1
+    end
+    print("上一次安装的文件状态已恢复。")
+end
+mark(stage)
+
 local function install()
     if not revision then
         local url = "https://api.github.com/repos/" .. repo .. "/git/ref/heads/" .. branch
@@ -85,60 +167,43 @@ local function install()
         local created, createError = filesystem.makeDirectory(lib)
         assert(created, "无法创建脚本目录 " .. lib .. "：" .. tostring(createError or "创建失败"))
     end
-    for _, path in ipairs(scripts) do
-        changes[#changes + 1] = {path = filesystem.concat(root, path)}
+    local paths = {}
+    for index, path in ipairs(scripts) do
+        paths[index] = path
     end
-    changes[#changes + 1] = {path = filesystem.concat(root, versionFile)}
-    for index, change in ipairs(changes) do
-        change.backup = staged("old-" .. index)
-        if filesystem.exists(change.path) then
-            assert(not filesystem.isDirectory(change.path), "脚本路径是目录：" .. change.path)
-            moveFile(change.path, change.backup)
-            change.saved = true
-        end
-        moveFile(staged("new-" .. index), change.path)
-        change.installed = true
+    paths[#paths + 1] = versionFile
+    for _, path in ipairs(paths) do
+        local target = filesystem.concat(root, path)
+        assert(not filesystem.exists(target) or not filesystem.isDirectory(target), "脚本路径是目录：" .. target)
     end
+    local temporaryJournal = staged("journal.tmp")
+    local manifest = assert(io.open(temporaryJournal, "w"))
+    local journalText = table.concat(paths, "\n") .. "\n"
+    assert(manifest:write(journalText) and manifest:flush(), "无法写入安装记录。")
+    manifest:close()
+    assert(readFile(temporaryJournal) == journalText, "安装记录写入后校验失败。")
+    moveFile(temporaryJournal, journal)
 
-    local oldConfig = changes[1]
-    if not robot and oldConfig.saved and readFile(oldConfig.backup) ~= readFile(oldConfig.path) then
-        local backup = oldConfig.path .. ".previous"
-        local suffix = 1
-        while filesystem.exists(backup) do
-            backup = oldConfig.path .. ".previous." .. suffix
-            suffix = suffix + 1
+    for index, path in ipairs(paths) do
+        local target = filesystem.concat(root, path)
+        if filesystem.exists(target) then
+            moveFile(target, staged("old-" .. index))
+        else
+            mark(staged("missing-" .. index))
         end
-        moveFile(oldConfig.backup, backup)
-        oldConfig.saved = false
-        print("上一版脚本配置已备份到 " .. backup)
+        moveFile(staged("new-" .. index), target)
     end
+    mark(committed)
 end
 
 local ok, failure = pcall(install)
-local rollbackOK = true
 if not ok then
     io.stderr:write("安装失败：" .. tostring(failure) .. "\n")
-    for index = #changes, 1, -1 do
-        local change = changes[index]
-        if change.installed and not filesystem.remove(change.path) then
-            rollbackOK = false
-        end
-        if change.saved and not filesystem.rename(change.backup, change.path) then
-            rollbackOK = false
-        end
-    end
 end
-if rollbackOK then
-    for index = 1, #scripts + 1 do
-        filesystem.remove(staged("new-" .. index))
-        filesystem.remove(staged("old-" .. index))
-    end
-    filesystem.remove(staged("branch.json"))
-    if not filesystem.remove(stage) then
-        io.stderr:write("无法清理安装暂存目录 " .. stage .. "。\n")
-    end
-else
-    io.stderr:write("旧脚本恢复不完整，备份仍在 " .. stage .. "。\n")
+local cleaned, cleanupFailure = pcall(finishInstall)
+if not cleaned then
+    io.stderr:write("安装恢复或清理尚未完成：" .. tostring(cleanupFailure) .. "\n")
+    return 1
 end
 if not ok then
     return 1

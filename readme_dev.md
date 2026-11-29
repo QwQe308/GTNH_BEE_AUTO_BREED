@@ -19,3 +19,7 @@ wget -f https://gh-proxy.org/https://raw.githubusercontent.com/QwQe308/GTNH_BEE_
 安装器会先查询该分支的提交 SHA，然后从同一个 SHA 下载所有脚本。安装完成后，可用 `cat .breedertron-version` 核对电脑端版本，机器人端用 `cat .breedertron-robot-version`。将显示的 SHA 与 GitHub 上预期的测试提交核对。
 
 要安装指定提交，运行 `setup test <完整提交 SHA>` 或 `robotSetup test <完整提交 SHA>`。显式指定时，安装器直接使用该提交，分支名作为记录标签。若怀疑代理缓存了旧安装器，先把上面 `wget` 地址中的 `test` 换成同一完整提交 SHA，再执行带 SHA 的安装命令。
+
+安装中断后重新运行同一安装命令。安装器会先检查暂存目录，恢复尚未完成替换的旧脚本，或继续清理已完成替换的文件。
+
+机器人与养蜂电脑使用带请求编号的回执，请从同一版本更新两端。

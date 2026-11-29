@@ -1,0 +1,254 @@
+-- Run from the repository root with Lua 5.2 or 5.3.
+local function read(path)
+    local file = assert(io.open("BreederTron3000/" .. path, "r"))
+    local source = file:read("*a")
+    file:close()
+    return source
+end
+
+local function upvalue(fn, name)
+    for i = 1, math.huge do
+        local key, value = debug.getupvalue(fn, i)
+        if key == name then return value end
+        assert(key, name)
+    end
+end
+
+local function testBreeding()
+    local inventories = {storage = {}, breeder = {}, scanner = {}, output = {}, garbage = {}}
+    local function bee(kind, trait, size)
+        local species = {name = "target", uid = "target-uid"}
+        local allele = {species = species, fertility = 2, trait = trait}
+        return {name = "Forestry:bee" .. kind .. "GE", size = size or 1,
+            individual = {displayName = "target", active = allele, inactive = allele}}
+    end
+    local t = 0
+    local warnings = 0
+    local sleepAction
+    local inputBlocked = false
+    local pulses = 0
+    local transposer = {
+        getInventorySize = function() return 16 end,
+        getStackInSlot = function(side, slot) return inventories[side][slot] end,
+        transferItem = function(from, to, amount, slot, dest)
+            local item = inventories[from][slot]
+            if not item or (to == "scanner" and (inputBlocked or inventories[to][dest or 1])) then return 0 end
+            inventories[from][slot] = nil
+            inventories[to][dest or 1] = item
+            return amount
+        end
+    }
+    local cfg = {
+        offspringScanTimeout = 2,
+        imprintToleranceAdjustmentLimit = 0,
+        blockBreakerRedstoneInterval = 0.1,
+        slot = {scanner = {ToBeAcc = 10, TempAcc = 11, HumAcc = 12}},
+        preference = {target = {"left", "right"}}
+    }
+    local modules = {
+        component = {transposer = transposer, list = function() return {} end,
+            redstone = {setOutput = function(_, level)
+                if level == 15 then
+                    pulses = pulses + 1
+                    inventories.output[1], inventories.breeder[1] = inventories.breeder[1], nil
+                end
+            end}},
+        computer = {uptime = function() return t end},
+        os = {sleep = function(seconds)
+            t = t + seconds
+            assert(t < 40, "unexpected permanent wait")
+            if sleepAction then sleepAction(seconds) end
+        end},
+        ["lib.config"] = cfg,
+        ["lib.beeGenes"] = assert(load(read("lib/beeGenes.lua")))(),
+    }
+    local env = setmetatable({
+        require = function(name) return modules[name] or {} end,
+        print = function(message)
+            if message:find("扫描仪扫描超时", 1, true) then warnings = warnings + 1 end
+        end
+    }, {__index = _G})
+    local util = assert(load(read("lib/utility.lua"), "utility", "t", env))()
+    local side = {storage = "storage", breeder = "breeder", scanner = "scanner", output = "output", garbage = "garbage"}
+    inventories.output[8] = {name = "Forestry:beeDroneGE"}
+    assert(not util.checkOutputChest(side))
+    inventories.output[8] = nil
+    assert(util.checkOutputChest(side))
+
+    inventories.breeder[3] = bee("Princess", 1)
+    inventories.breeder[4] = bee("Drone", 1)
+    inventories.breeder[5] = bee("Drone", 1)
+    for slot = 3, 5 do
+        inventories.breeder[slot].individual.active = nil
+    end
+    inputBlocked = true
+    sleepAction = function(seconds)
+        if t >= 3 and t < 5 then
+            assert(warnings == 1)
+            inputBlocked = false
+        elseif t >= 6 then
+            assert(warnings == 2 and seconds == 1)
+            inventories.output[1] = bee("Princess", 1)
+            inventories.output[2] = bee("Drone", 1, 2)
+        end
+    end
+    local collect = upvalue(util.populateBee, "getScannedOffspring")
+    local offspring = collect(side)
+    assert(offspring[1] and offspring[2].size == 2 and warnings == 2)
+    inventories.output, inventories.scanner = {}, {}
+    sleepAction = nil
+
+    inventories.storage[1] = bee("Princess", 1)
+    inventories.storage[2] = bee("Drone", 1, 6)
+    assert(util.listBeesInStorage(side, true))
+    local target = inventories.storage[1].individual.active
+    assert(util.hasImprintedPair("target", side, target))
+    inventories.storage[2] = bee("Drone", 2, 6)
+    assert(not util.hasImprintedPair("target", side, target))
+
+    inventories.garbage[1] = bee("Princess", 1)
+    inventories.garbage[13] = bee("Drone", 1)
+    local reserve = upvalue(util.breed, "getBestBreedReserve")
+    local score, slot = reserve("target", side)
+    assert(score == 2 and slot == 13)
+
+    local pair = {allele1 = {name = "right"}, allele2 = {name = "left"}}
+    local other = {allele1 = {name = "x"}, allele2 = {name = "y"}}
+    assert(util.processBee("target", {getBeeParents = function() return {other, pair} end}) == pair)
+
+    inventories.breeder[1] = bee("Queen", 1)
+    local canBreed = false
+    local polls = 0
+    util.getQueenHumidityAndTemperatureRange = function()
+        return {min = 0, max = 0}, {min = 0, max = 0}
+    end
+    sleepAction = function(seconds)
+        if seconds == 1 then
+            assert(pulses == 1)
+            polls = polls + 1
+            canBreed = polls == 3
+        end
+    end
+    assert(util.adjustToleranceIfNeeded({canBreed = function() return canBreed end}, side, {temperature = 1, humidity = 1}))
+    assert(polls == 3 and pulses == 1 and inventories.breeder[1])
+
+    t = 0
+    inventories.breeder, inventories.garbage, inventories.storage = {}, {}, {}
+    local original = bee("Princess", 1)
+    original.individual.displayName = "other"
+    inventories.storage[1] = original
+    inventories.storage[2], inventories.storage[4] = bee("Drone", 1), bee("Drone", 2)
+    local generation = 0
+    sleepAction = function()
+        if inventories.breeder[1] and inventories.breeder[2] then
+            generation = generation + 1
+            inventories.breeder[1], inventories.breeder[2] = nil, nil
+            inventories.breeder[3] = generation == 1 and original or bee("Princess", 1)
+            if generation == 1 then
+                inventories.breeder[3].individual.active = nil
+            end
+        end
+    end
+    assert(util.convertPrincess("target", side, 2))
+    assert(generation == 2 and inventories.storage[1].individual.displayName == "target")
+    assert(not inventories.storage[2] and not inventories.storage[4])
+    assert(not util.breed("target", pair, side))
+end
+
+local function testInstaller()
+    local files = {["/home/lib/config.lua"] = "original config", ["/home/lib/utility.lua"] = "original utility"}
+    local dirs = {["/home"] = true, ["/home/lib"] = true}
+    local stage = "/home/.breedertron-install"
+    local downloads, interruption, observedRecovery = true, nil, false
+    local filesystem = {
+        concat = function(a, b) return a .. "/" .. b end,
+        exists = function(path) return dirs[path] or files[path] ~= nil end,
+        isDirectory = function(path) return dirs[path] end,
+        makeDirectory = function(path)
+            dirs[path] = true
+            if path == interruption then coroutine.yield("interrupted") end
+            return true
+        end,
+        remove = function(path) files[path], dirs[path] = nil, nil; return true end,
+        rename = function(from, to)
+            assert(files[from] and not files[to], from .. " -> " .. to)
+            files[to], files[from] = files[from], nil
+            if to == interruption then coroutine.yield("interrupted") end
+            return true
+        end,
+        list = function(path)
+            local names = {}
+            for _, tree in ipairs({files, dirs}) do
+                for name in pairs(tree) do
+                    local entry = name:match("^" .. path:gsub("%W", "%%%0") .. "/([^/]+)$")
+                    if entry then names[#names + 1] = entry end
+                end
+            end
+            local size, i = #names, 0
+            return function()
+                i = i + 1
+                if i <= size then return names[i] end
+            end
+        end
+    }
+    local shell = {
+        getWorkingDirectory = function() return "/home" end,
+        parse = function(...) return {...}, {} end,
+        execute = function(command)
+            if command == "reboot" then return true end
+            local path = assert(command:match("'([^']+)'$"))
+            if not downloads then
+                assert(files["/home/lib/config.lua"] == "original config")
+                assert(files["/home/lib/utility.lua"] == "original utility")
+                assert(not files["/home/lib/beeGenes.lua"])
+                observedRecovery = true
+                return false
+            end
+            files[path] = "return true"
+            return true
+        end
+    }
+    local env = setmetatable({
+        require = function(name) return ({shell = shell, filesystem = filesystem})[name] end,
+        print = function() end,
+        loadfile = function(path)
+            if path == "/bin/wget.lua" then return function() end end
+            return load(assert(files[path]))
+        end,
+        io = {
+            stderr = {write = function() end},
+            open = function(path, mode)
+                if mode == "r" and not files[path] then return nil end
+                return {
+                    read = function() return files[path] end,
+                    write = function(_, value) files[path] = value; return true end,
+                    flush = function() return true end,
+                    close = function() end
+                }
+            end
+        }
+    }, {__index = _G})
+    local install = assert(load(read("setup.lua"), "setup", "t", env))
+    local sha = string.rep("a", 40)
+    local function interruptAt(path)
+        interruption = path
+        local co = coroutine.create(install)
+        local ok, result = coroutine.resume(co, "test", sha)
+        assert(ok, result)
+        assert(result == "interrupted")
+        interruption = nil
+    end
+    interruptAt("/home/lib/beeGenes.lua")
+    downloads = false
+    assert(install("test", sha) == 1 and observedRecovery and not dirs[stage])
+    downloads = true
+    interruptAt(stage .. "/committed")
+    assert(install("test", sha) == nil)
+    assert(files["/home/lib/config.lua.previous"] == "original config")
+    assert(files["/home/.breedertron-version"] == "test " .. sha .. "\n")
+    assert(not dirs[stage])
+end
+
+testBreeding()
+testInstaller()
+print("BreederTron3000 regression checks passed")

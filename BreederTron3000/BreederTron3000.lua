@@ -1,14 +1,10 @@
-local util = require("lib.utility")
-local component = require("component")
-local config = require("lib.config")
 local shell = require("shell")
 local args,flags = shell.parse(...)
-local event = require("event")
 
-local programMode = args[1]
+local programMode = args[1] and args[1]:lower()
 local targetBee = args[2]
 local convertCount = args[3]
-function printUsage()
+local function printUsage()
     print("用法：BreederTron3000 程序模式 目标蜜蜂 [标志]")
     print("在程序模式\"breed\"和\"convert\"中需要目标蜜蜂。基因压印模式接受它作为可选参数")
     print("可用模式：breed（育种模式）, imprint（基因压印模式）, convert（（公主蜂）转换模式）")
@@ -22,11 +18,26 @@ if programMode == nil then
     printUsage()
     os.exit()
 end
-if targetBee == nil and programMode:lower() == "breed" then
+if programMode ~= "breed" and programMode ~= "imprint" and programMode ~= "convert" then
+    printUsage()
+    return
+end
+if (targetBee == nil or targetBee == "") and (programMode == "breed" or programMode == "convert") then
     print("未提供目标蜜蜂！终止程序！")
     printUsage()
     os.exit()
 end
+if programMode == "convert" and convertCount ~= nil then
+    convertCount = tonumber(convertCount)
+    if not convertCount or convertCount <= 0 or convertCount % 1 ~= 0 then
+        print("转换数量必须为正整数。")
+        return
+    end
+end
+
+local util = require("lib.utility")
+local component = require("component")
+local config = require("lib.config")
 local breeder = nil
 -- The program assumes only one adapter and one transposer is present in the network
 local transposer = component.transposer
@@ -34,7 +45,7 @@ local modem = nil
 if next(component.list("modem")) ~= nil then
     modem = component.modem
 end
-local robotMode = false
+local robotAddress
 local sideConfig = util.getOrCreateSideConfig()
 local acclimatiserConfig
 
@@ -51,20 +62,67 @@ else
 end
 
 
-for i=0,5 do
-    local size = transposer.getInventorySize(i)
-    if size == 9 or size == 12 then
-        sideConfig.breeder = i
+local usedSides, inventorySizes = {}, {}
+for _, name in ipairs({"storage", "scanner", "output", "garbage"}) do
+    local side = sideConfig[name]
+    if type(side) ~= "number" or side % 1 ~= 0 or side < 0 or side > 5 or usedSides[side] then
+        print("容器方向配置无效或重复，请检查 sideConfig.lua。")
+        return
+    end
+    local size = transposer.getInventorySize(side)
+    if not size then
+        print("找不到配置的容器，请检查 sideConfig.lua 和转运器。")
+        return
+    end
+    usedSides[side], inventorySizes[name] = true, size
+end
+
+sideConfig.breeder = nil
+for side = 0, 5 do
+    if not usedSides[side] then
+        local size = transposer.getInventorySize(side)
+        if size == 9 or size == 12 then
+            if sideConfig.breeder then
+                print("检测到多个可能的蜂箱库存，请检查转运器周围的容器。")
+                return
+            end
+            sideConfig.breeder = side
+        end
+    end
+end
+if not sideConfig.breeder then
+    print("转运器周围找不到蜂箱库存，请检查连接和方向。")
+    return
+end
+
+local scannerSlots = config.slot.scanner
+if programMode == "breed" and flags.mutatron and (inventorySizes.scanner < math.max(scannerSlots.Mutatron, scannerSlots.Imprinter, scannerSlots.cache)
+    or inventorySizes.output < config.slot.output.imprinted) then
+    print("扫描仪输入箱或输出箱缺少诱变、压印所需的预留槽位。")
+    return
+end
+if acclimatiserConfig and acclimatiserConfig.useAcclimatiser then
+    if inventorySizes.scanner < math.max(scannerSlots.ToBeAcc, scannerSlots.TempAcc, scannerSlots.HumAcc) then
+        print("扫描仪输入箱缺少适应性调整所需的预留槽位。")
+        return
+    end
+    local apiary, acclimatiser = sideConfig.apiaryBreaker, sideConfig.acclimatiserBreaker
+    local function validSide(side)
+        return type(side) == "number" and side % 1 == 0 and side >= 0 and side <= 5
+    end
+    if not validSide(apiary) or not validSide(acclimatiser) or apiary == acclimatiser then
+        print("拆除装置的红石方向无效或重复，请检查 sideConfig.lua。")
+        return
     end
 end
 
-if flags["noFinalImprint"] == true then
+if programMode == "breed" and flags["noFinalImprint"] == true then
     print("------------------------------------------------------------")
     print(string.format("程序将跳过 %s 蜜蜂的基因压印", targetBee))
     print("------------------------------------------------------------")
 end
 
-if flags["mutatron"] == true then
+if programMode == "breed" and flags["mutatron"] == true then
     if (next(component.list("tile_for_apiculture_0_name")) == nil) then
         print("------------------------------------------------------------")
         print("变异器模式仅限于蜂箱使用！终止程序。")
@@ -81,7 +139,7 @@ if not util.checkOutputChest(sideConfig) then
 end
 
 print("检查存储箱中的现有蜜蜂...")
-local imprintMode = programMode:lower() == "imprint"
+local imprintMode = programMode == "imprint"
 local beeCount, templateDrone = util.listBeesInStorage(sideConfig, imprintMode)
 print("扫描完成")
 if beeCount == nil then
@@ -116,7 +174,7 @@ local function needsImprintStock(name)
         and not util.findImprintedStockDrone(name, sideConfig, targetGenes)
 end
 
-if programMode:lower() == "breed" or imprintMode then
+if programMode == "breed" or imprintMode then
     
     print("正在补充蜜蜂配对数量不足的情况...")
     for name,data in pairs(beeCount) do
@@ -128,7 +186,7 @@ if programMode:lower() == "breed" or imprintMode then
     end
 end
 
-if programMode:lower() == "breed" then
+if programMode == "breed" then
     local storageSize = transposer.getInventorySize(sideConfig.storage)
     local hasTemplates = transposer.getStackInSlot(sideConfig.storage, storageSize) ~= nil
 
@@ -139,11 +197,9 @@ if programMode:lower() == "breed" then
         modem.open(config.port)
         print("已打开端口 " .. config.port)
         print("正在搜索机器人……")
-        modem.broadcast(config.robotPort, "check")
-        local _, _, _, _, _, message = event.pull(5,"modem_message")
-        if message then
+        robotAddress = util.findRobot()
+        if robotAddress then
             print("已找到机器人，正在启用机器人模式……")
-            robotMode = true
         else
             print("未找到机器人，机器人模式保持关闭。")
         end
@@ -185,7 +241,7 @@ if programMode:lower() == "breed" then
                         if flags["mutatron"] then
                             success, reason = util.breedByMutatron(beeName, breedData, sideConfig, breeder, acclimatiserConfig)
                         else
-                            success, reason = util.breed(beeName, breedData, sideConfig, robotMode, breeder, acclimatiserConfig)
+                            success, reason = util.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig)
                         end
                         if reason ~= "retry" or attempt > config.breedingRetryLimit then
                             break
@@ -258,8 +314,6 @@ elseif imprintMode then
                 return
             end
             util.populateBee(targetBee, sideConfig, 8, breeder, acclimatiserConfig, true)
-        elseif targetCount.Drone < 8 and needsImprintStock(targetBee) then
-            util.populateBee(targetBee, sideConfig, 8, breeder, acclimatiserConfig, true)
         end
         imprintAndPopulate(targetBee)
     else
@@ -268,9 +322,6 @@ elseif imprintMode then
                 goto continue
             end
             if count.Princess ~= nil and count.Drone ~= nil then
-                if count.Drone < 8 and needsImprintStock(name) then
-                    util.populateBee(name, sideConfig, 8, breeder, acclimatiserConfig, true)
-                end
                 imprintAndPopulate(name)
                 beeCount[name] = nil
             end
@@ -298,11 +349,11 @@ elseif imprintMode then
         end
     end
     
-elseif programMode:lower() == "convert" then
+elseif programMode == "convert" then
     if convertCount == nil then
         convertCount = 1
     else
-        convertCount = math.min(princessCount, tonumber(convertCount))
+        convertCount = math.min(princessCount, convertCount)
     end
     if flags["swarm"] == true then
         convertCount = princessCount
@@ -311,14 +362,19 @@ elseif programMode:lower() == "convert" then
         if beeCount[targetBee] == nil or beeCount[targetBee].Drone == nil then
             print(string.format("没有 %s 雄蜂，无法转换公主蜂。",targetBee))
             os.exit()
-        elseif beeCount[targetBee].Drone < config.convertDroneReq then
+        end
+        local converted
+        if beeCount[targetBee].Drone < config.convertDroneReq then
             print(string.format("只有 %d 只 %s 雄蜂。是否继续转换？程序可能出错。输入 Y 确认或 N 取消。", beeCount[targetBee].Drone, targetBee))
             local ans = io.read()
             if ans ~= nil and ans:upper() == "Y" then
-                util.convertPrincess(targetBee, sideConfig, 0, breeder, acclimatiserConfig)
+                converted = util.convertPrincess(targetBee, sideConfig, 0, breeder, acclimatiserConfig)
             end
         else
-            util.convertPrincess(targetBee, sideConfig, nil, breeder, acclimatiserConfig)
+            converted = util.convertPrincess(targetBee, sideConfig, nil, breeder, acclimatiserConfig)
+        end
+        if not converted then
+            return
         end
         if beeCount[targetBee].Drone < config.convertDroneReq * 2 then
             util.populateBee(targetBee, sideConfig, 16, breeder, acclimatiserConfig)

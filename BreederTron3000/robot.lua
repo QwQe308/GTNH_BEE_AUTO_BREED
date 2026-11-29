@@ -19,14 +19,13 @@ modem.open(robotUtil.port)
 print("已打开端口 " .. robotUtil.port)
 while true do
     print("正在等待消息……")
-    local _, _, _, _, _, message = event.pull("modem_message")
-    if message ~= nil then
-        local command, arg = message:match("(%w+) ?([a-zA-Z0-9 ]*)")
-        if robotUtil[command] ~= nil then
-            print(string.format("正在执行指令 %s，参数为 %s。",command, arg))
-            robotUtil[command](arg)
+    local _, receiver, sender, port, _, command, id, argument = event.pull("modem_message")
+    if receiver == modem.address and port == robotUtil.port and type(id) == "string" then
+        if command == "check" then
+            modem.send(sender, robotUtil.computerPort, command, id, robotUtil.check())
+        elseif command == "place" and type(argument) == "string" and argument ~= "" then
+            print(string.format("正在执行指令 %s，参数为 %s。", command, argument))
+            modem.send(sender, robotUtil.computerPort, command, id, robotUtil.place(argument))
         end
     end
 end
-
-
