@@ -328,6 +328,33 @@ local function testBreeding()
     sleepAction = function() error("transfer slept despite progress") end
     safeTransfer("output", "garbage", 3, 3, "output", "garbage")
     assert(table.concat(amounts, ",") == "3,2,1" and not inventories.output[3])
+
+    local loadPopulationPair = upvalue(util.populateBee, "loadPopulationPair")
+    local parentPrincess, parentDrone = bee("Princess", 1), bee("Drone", 1)
+    local transfers = {}
+    transposer.transferItem = function(from, to, amount, slot, dest)
+        assert(from == "breeder" and to == "breeder" and amount == 1)
+        transfers[#transfers + 1] = dest
+        return originalTransfer(from, to, amount, slot, dest)
+    end
+    inventories.breeder = {[3] = parentPrincess}
+    sleepAction = function()
+        assert(table.concat(transfers, ",") == "2")
+        assert(inventories.breeder[3] == parentPrincess and not inventories.breeder[1])
+        inventories.breeder[4] = parentDrone
+    end
+    loadPopulationPair(side, "breeder", 4, "breeder", 3)
+    assert(table.concat(transfers, ",") == "2,2,1")
+    assert(inventories.breeder[1] == parentPrincess and inventories.breeder[2] == parentDrone)
+
+    transfers = {}
+    inventories.breeder = {[3] = parentPrincess, [4] = parentDrone}
+    local readStack = transposer.getStackInSlot
+    transposer.getStackInSlot = function() error("successful transfer should not poll slots") end
+    sleepAction = function() error("successful transfer should not sleep") end
+    loadPopulationPair(side, "breeder", 4, "breeder", 3)
+    transposer.getStackInSlot = readStack
+    assert(table.concat(transfers, ",") == "2,1")
 end
 
 local function testInstaller()

@@ -773,6 +773,37 @@ local function getStableBrood(sideConfig, parent, beeName)
     return princessSlot, droneSlot, droneCount
 end
 
+local function putPopulationParent(sideConfig, sourceSide, sourceSlot, inputSlot, kind, label)
+    local breederSide = sideConfig.breeder
+    if transferItem(sourceSide, breederSide, 1, sourceSlot, inputSlot) == 1 then
+        return
+    end
+
+    local sourceName = sourceSide == breederSide and "蜂箱输出槽"
+        or (sourceSide == sideConfig.storage and "存储箱" or "输出箱")
+    local source = transposer.getStackInSlot(sourceSide, sourceSlot)
+    local reason = not source and "源槽为空" or (beeTypes[source.name] ~= kind and "源槽物品类型不符" or "转运器返回 0")
+    print(string.format("补蜂用的%s未进入蜂箱第 %d 槽（%s第 %d 槽，%s）。请恢复来源，或手动将本轮%s放入蜂箱对应槽位。",
+        label, inputSlot, sourceName, sourceSlot, reason, label))
+    while true do
+        local input = transposer.getStackInSlot(breederSide, inputSlot)
+        if input and (beeTypes[input.name] == kind or (inputSlot == 1 and beeTypes[input.name] == "Queen")) then
+            return
+        end
+        local source = not input and transposer.getStackInSlot(sourceSide, sourceSlot)
+        if source and beeTypes[source.name] == kind
+            and transferItem(sourceSide, breederSide, 1, sourceSlot, inputSlot) == 1 then
+            return
+        end
+        os.sleep(recoveryPollInterval)
+    end
+end
+
+local function loadPopulationPair(sideConfig, droneSide, droneSlot, princessSide, princessSlot)
+    putPopulationParent(sideConfig, droneSide, droneSlot, 2, "Drone", "雄蜂")
+    putPopulationParent(sideConfig, princessSide, princessSlot, 1, "Princess", "公主蜂")
+end
+
 function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimatiserConfig, stabiliseTolerance)
     print("正在繁殖 " .. beeName .. " 的雄蜂，保证种群不会断代.")
     local princessSlot, droneSlot = utility.findPairString(beeName, beeName, sideConfig)
@@ -807,8 +838,7 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
         or transposer.getStackInSlot(sideConfig.breeder, 2) ~= nil then
         error("蜂箱里仍有上一轮的蜜蜂。请先收回公主蜂和雄蜂，再重新运行。", 0)
     end
-    safeTransfer(sideConfig.storage, sideConfig.breeder, 1, princessSlot, "storage", "breeder")
-    safeTransfer(sideConfig.storage, sideConfig.breeder, 1, droneSlot, "storage", "breeder")
+    loadPopulationPair(sideConfig, sideConfig.storage, droneSlot, sideConfig.storage, princessSlot)
     local stableParent = (not useAcclimatiser or countMaxTolerance(princess) == 4)
         and isMatchingPair(princess, drone, beeName) and princess
     local stableStock = stableParent and countStockDrones(sideConfig, stableParent, beeName)
@@ -821,8 +851,7 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
             if nextPrincess and nextDrone and total > bestTotal and total < targetCount then
                 bestTotal, stalled = total, 0
                 print("繁殖进度: " .. total .. "/" .. targetCount .. "（批量扫描前）")
-                safeTransfer(sideConfig.breeder, sideConfig.breeder, 1, nextDrone, "breeder", "breeder", 2)
-                safeTransfer(sideConfig.breeder, sideConfig.breeder, 1, nextPrincess, "breeder", "breeder", 1)
+                loadPopulationPair(sideConfig, sideConfig.breeder, nextDrone, sideConfig.breeder, nextPrincess)
                 goto continue
             end
         end
@@ -864,13 +893,12 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
                 stalled = stalled + 1
             end
             if not done and stalled < config.imprintToleranceCycleLimit then
-                local droneSide, nextDroneSlot, droneContainer, nextDrone = chooseToleranceDrone(
+                local droneSide, nextDroneSlot, _, nextDrone = chooseToleranceDrone(
                     sideConfig, princess, offspring[bestDroneOutput], bestDroneOutput, beeName, useAcclimatiser)
                 missingTolerance = useAcclimatiser and getMissingTolerance(princess, nextDrone)
                 stableParent = (not useAcclimatiser or countMaxTolerance(princess) == 4)
                     and isMatchingPair(princess, nextDrone, beeName) and princess
-                safeTransfer(droneSide, sideConfig.breeder, 1, nextDroneSlot, droneContainer, "breeder")
-                safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessOutput, "output", "breeder")
+                loadPopulationPair(sideConfig, droneSide, nextDroneSlot, sideConfig.output, princessOutput)
             end
             storeStableOffspring(sideConfig, offspring, stalled == config.imprintToleranceCycleLimit and bestDroneOutput or nil)
             stableStock = not done and stableParent and countStockDrones(sideConfig, stableParent, beeName)
