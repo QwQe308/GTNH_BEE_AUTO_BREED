@@ -1493,8 +1493,9 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     end
     local excludedDroneSpecies = templateGenes.species
     local originalSpecies = basePrincess.individual.active.species
-    if excludedDroneSpecies and (excludedDroneSpecies.uid and excludedDroneSpecies.uid == originalSpecies.uid
-        or not excludedDroneSpecies.uid and excludedDroneSpecies.name == originalSpecies.name) then
+    local sameTemplateSpecies = excludedDroneSpecies and (excludedDroneSpecies.uid and excludedDroneSpecies.uid == originalSpecies.uid
+        or not excludedDroneSpecies.uid and excludedDroneSpecies.name == originalSpecies.name)
+    if sameTemplateSpecies then
         excludedDroneSpecies = nil
     end
     local targetGenes = utility.getImprintTargetGenes(templateGenes, acclimatiserConfig)
@@ -1512,7 +1513,14 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     if not baseDroneSlot then
         baseDroneSlot, baseDrone = findStockDrone(sideConfig, basePrincess, beeName, stabiliseTolerance)
     end
+    if not baseDroneSlot and sameTemplateSpecies and templateDrone.size > 1 then
+        baseDroneSlot, baseDrone = size, templateDrone
+    end
     if not baseDroneSlot then
+        if sameTemplateSpecies then
+            print("请补充同种雄蜂，或在模板槽放入至少两只模板雄蜂，以保留一只模板。")
+            return false
+        end
         print("找不到已扫描的留种雄蜂，停止压印。")
         return false
     end
@@ -1523,6 +1531,9 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     local useBaseDrone = stabilisingTolerance or (pairHasMaxTolerance and utility.hasTargetGenes(basePrincess, baseDrone, targetGenes))
     local firstDroneSlot = stockSlot or (useBaseDrone and baseDroneSlot or size)
     local firstDrone = stockDrone or (useBaseDrone and baseDrone or templateDrone)
+    if sameTemplateSpecies and firstDroneSlot == size and templateDrone.size == 1 then
+        firstDroneSlot, firstDrone = baseDroneSlot, baseDrone
+    end
     if stockSlot then
         print("使用已压印的同种雄蜂配对。")
     end
@@ -1643,12 +1654,12 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                     print("现有亲本无法繁育出目标基因，改用模板雄蜂。")
                     nextDroneSlot = size
                     nextDrone = transposer.getStackInSlot(sideConfig.storage, size)
-                    if not templateMatches(nextDrone, templateGenes) then
+                    if not templateMatches(nextDrone, templateGenes) or (sameTemplateSpecies and nextDrone.size <= 1) then
                         print("请补充与本轮目标基因相符的已扫描模板雄蜂。")
                         repeat
                             os.sleep(5)
                             nextDrone = transposer.getStackInSlot(sideConfig.storage, size)
-                        until templateMatches(nextDrone, templateGenes)
+                        until templateMatches(nextDrone, templateGenes) and (not sameTemplateSpecies or nextDrone.size > 1)
                     end
                 end
                 missingTolerance = stabiliseTolerance and getMissingTolerance(princess, nextDrone)
@@ -1673,7 +1684,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
             else
                 print("找不到备用雄蜂，改用原品种的雄蜂。")
                 local nextDrone = transposer.getStackInSlot(sideConfig.storage, baseDroneSlot)
-                if not nextDrone then
+                if not nextDrone or (sameTemplateSpecies and baseDroneSlot == size and nextDrone.size <= 1) then
                     storeStableOffspring(sideConfig, offspring, bestDroneSlot, archiveStorage, excludedDroneSpecies)
                     print("原品种的雄蜂已用完，程序终止。")
                     return false

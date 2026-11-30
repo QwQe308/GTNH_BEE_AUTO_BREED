@@ -318,14 +318,10 @@ elseif imprintMode then
         imprintAndPopulate(targetBee)
     else
         for name,count in pairs(beeCount) do
-            if name == templateSpecies then
-                goto continue
-            end
             if count.Princess ~= nil and count.Drone ~= nil then
                 imprintAndPopulate(name)
                 beeCount[name] = nil
             end
-            ::continue::
         end
         for name,count in pairs(beeCount) do
             if name == templateSpecies then

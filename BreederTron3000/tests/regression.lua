@@ -333,6 +333,33 @@ local function testBreeding()
     assert(inventories.storage[1] == targetChild and inventories.storage[16] == existingTemplate)
     assert(not next(inventories.output))
 
+    -- The template's species may also need imprinting, with the only drones in the template slot.
+    cfg.activeBonus, cfg.geneWeights, cfg.targetSum = 1, {trait = 1}, 2.0
+    inventories.storage = {[1] = bee("Princess", 2), [16] = bee("Drone", 1)}
+    inventories.breeder, inventories.output = {}, {}
+    transposer.transferItem = function() error("the last template drone must be retained") end
+    assert(not util.imprintFromTemplate("target", side))
+    inventories.storage[16].size = 2
+    local templateUsed = false
+    transposer.transferItem = function(from, to, amount, slot, dest)
+        if from == "storage" and to == "breeder" and slot == 16 then
+            assert(amount == 1 and not templateUsed)
+            inventories.storage[16].size = 1
+            inventories.breeder[2] = bee("Drone", 1)
+            templateUsed = true
+            return 1
+        end
+        return originalTransfer(from, to, amount, slot, dest)
+    end
+    sleepAction = function()
+        assert(templateUsed and inventories.breeder[1] and inventories.breeder[2])
+        inventories.breeder = {[3] = bee("Princess", 1), [4] = bee("Drone", 1)}
+    end
+    transposer.getAllStacks = nil
+    assert(util.imprintFromTemplate("target", side))
+    assert(templateUsed and inventories.storage[16].size == 1)
+    assert(util.hasImprintedPair("target", side, inventories.storage[16].individual.active))
+
     local waitForMachineOutput = upvalue(util.breedByMutatron, "waitForMachineOutput")
     sleepAction = function()
         if t >= 5 then inventories.output[3] = drone end
@@ -421,6 +448,39 @@ local function testBreeding()
     waitForBeeCycle(side, {canBreed = function() error("known max tolerance should skip climate rescue") end},
         {useAcclimatiser = true}, nil, true)
     assert(pulses == 1)
+end
+
+local function testBatchImprint()
+    local template = {individual = {active = {}}}
+    local checked = {}
+    local util = {
+        getOrCreateSideConfig = function() return {storage = 0, scanner = 1, output = 2, garbage = 3} end,
+        checkOutputChest = function() return true end,
+        getImprintTargetGenes = function(genes) return genes end,
+        listBeesInStorage = function()
+            return {template = {Princess = 1, Drone = 16}, other = {Princess = 1, Drone = 16}}, template
+        end,
+        getItemName = function(bee) assert(bee == template); return "template", "Drone" end,
+        imprintFromTemplate = function(name, _, genes)
+            assert(genes == template.individual.active)
+            checked[name] = (checked[name] or 0) + 1
+            return false, 16
+        end,
+    }
+    local modules = {
+        ["lib.utility"] = util,
+        ["lib.config"] = {slot = {scanner = {}}},
+        shell = {parse = function(...) return {...}, {} end},
+        component = {
+            list = function(kind) return kind == "for_alveary_0" and {true} or {} end,
+            for_alveary_0 = {},
+            transposer = {getInventorySize = function(side) return side == 4 and 9 or 27 end},
+        },
+    }
+    local env = setmetatable({require = function(name) return assert(modules[name]) end,
+        print = function() end}, {__index = _G})
+    assert(load(read("BreederTron3000.lua"), "CLI", "t", env))("imprint")
+    assert(checked.template == 1 and checked.other == 1)
 end
 
 local function testInstaller()
@@ -518,5 +578,6 @@ local function testInstaller()
 end
 
 testBreeding()
+testBatchImprint()
 testInstaller()
 print("BreederTron3000 regression checks passed")
