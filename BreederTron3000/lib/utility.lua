@@ -21,6 +21,12 @@ local modem = nil
 local lastRequirements = nil
 local inventoryPollInterval = 0.1
 local recoveryPollInterval = 1
+local beeTypes = {
+    ["Forestry:beeQueenGE"] = "Queen",
+    ["Forestry:beePrincessGE"] = "Princess",
+    ["Forestry:beeDroneGE"] = "Drone",
+}
+local breederOutputBlocked = "杂物箱无法接收蜂箱产物，请腾出空间，或手动取出蜂箱输出槽里的杂物。"
 local scanTimeoutMessage = "扫描仪扫描超时，请检查蜂蜜是否充足，同时检查供电和物品输送。程序将等待本轮扫描结果。"
 
 local function waitForScannedBee(sideConfig, slot)
@@ -40,12 +46,28 @@ local function waitForScannedBee(sideConfig, slot)
     end
 end
 
+local function waitForMachineOutput(sideConfig, slot, machine)
+    local deadline = computer.uptime() + config.offspringScanTimeout
+    local warned = false
+    while true do
+        local item = transposer.getStackInSlot(sideConfig.output, slot)
+        if item then
+            return item
+        end
+        if not warned and computer.uptime() >= deadline then
+            print(string.format("%s长时间没有返回产物，请检查耗材、供电和输送。程序将继续等待输出箱第 %d 槽。", machine, slot))
+            warned = true
+        end
+        os.sleep(recoveryPollInterval)
+    end
+end
+
 function utility.checkOutputChest(sideConfig)
     local output = sideConfig.output
     for slot = 1, transposer.getInventorySize(output) do
         local item = transposer.getStackInSlot(output, slot)
         local name = item and item.name
-        if name == "Forestry:beePrincessGE" or name == "Forestry:beeDroneGE" or name == "Forestry:beeQueenGE" then
+        if name and beeTypes[name] then
             print(string.format("输出箱第 %d 槽仍有蜜蜂，请先取回上一轮的蜜蜂，再重新运行。", slot))
             return false
         end
@@ -381,15 +403,23 @@ end
 waitForBeeCycle = function(sideConfig, breeder, acclimatiserConfig, missingTolerance)
     local checkTolerance = breeder and acclimatiserConfig and acclimatiserConfig.useAcclimatiser
     local adjusted
-    while not cycleIsDone(sideConfig) do
-        if checkTolerance and IsBeeCycleStarted(sideConfig) then
+    local warned = false
+    while true do
+        local done, hadProducts, blocked = cycleIsDone(sideConfig, true)
+        if done then
+            return adjusted
+        end
+        if blocked and not warned then
+            print(breederOutputBlocked)
+        end
+        warned = blocked
+        if checkTolerance and not hadProducts and IsBeeCycleStarted(sideConfig) then
             adjusted = utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, missingTolerance)
             checkTolerance = false
         else
-            os.sleep(checkTolerance and missingTolerance and 0.05 or inventoryPollInterval)
+            os.sleep(blocked and recoveryPollInterval or (checkTolerance and missingTolerance and 0.05 or inventoryPollInterval))
         end
     end
-    return adjusted
 end
 
 local maxTolerance = "BOTH_5"
@@ -440,40 +470,77 @@ local function countMaxTolerance(bee)
     return countMaxToleranceAlleles(bee, "temperatureTolerance") + countMaxToleranceAlleles(bee, "humidityTolerance")
 end
 
-local function storeRecoveredBee(sideConfig, outputSlot, count)
-    local templateSlot = transposer.getInventorySize(sideConfig.storage)
+local function archiveView(sideConfig)
+    local stock = sideConfig.storage == indexedStorageSide and storageIndex
+    if not stock then
+        local size = transposer.getInventorySize(sideConfig.storage)
+        return {size = size, slots = getInventorySnapshot(sideConfig.storage, size)}
+    end
+    -- A batch updates its own view. Transfers invalidate the storage index.
+    local slots = {}
+    for slot, item in pairs(stock.slots) do
+        slots[slot] = item
+    end
+    return {size = stock.size, slots = slots}
+end
+
+local function mightStack(item, bee)
+    if item.name ~= bee.name or item.damage ~= bee.damage or (item.maxSize and item.size >= item.maxSize) then
+        return false
+    end
+    local first, second = item.individual, bee.individual
+    if first and first.active and first.inactive and second and second.active and second.inactive then
+        return utility.areGenesEqual({active = first.active, inactive = second.active})
+            and utility.areGenesEqual({active = first.inactive, inactive = second.inactive})
+    end
+    return true
+end
+
+local function storeRecoveredBee(sideConfig, outputSlot, count, storage)
+    storage = storage or archiveView(sideConfig)
+    local warned = false
     while count > 0 do
         local bee = transposer.getStackInSlot(sideConfig.output, outputSlot)
         if not bee then
             return
         end
-        local storage = sideConfig.storage == indexedStorageSide and getStorageIndex(sideConfig).slots
-            or getInventorySnapshot(sideConfig.storage, templateSlot)
-        for slot = 1, templateSlot - 1 do
-            local item = storage[slot]
-            if not item or (item.name == bee.name and item.damage == bee.damage
-                and (not item.maxSize or item.size < item.maxSize)) then
-                count = count - transferItem(sideConfig.output, sideConfig.storage, count, outputSlot, slot)
-                if count == 0 then
-                    return
+        for _, tryEmpty in ipairs({false, true}) do
+            for slot = 1, storage.size - 1 do
+                local item = storage.slots[slot]
+                if (tryEmpty and not item) or (not tryEmpty and item and mightStack(item, bee)) then
+                    local moved = transferItem(sideConfig.output, sideConfig.storage, count, outputSlot, slot)
+                    if moved > 0 then
+                        storage.slots[slot] = transposer.getStackInSlot(sideConfig.storage, slot)
+                        count = count - moved
+                        if count == 0 then
+                            return
+                        end
+                    end
                 end
             end
         end
         if transposer.getStackInSlot(sideConfig.output, outputSlot) == nil then
             return
         end
-        print("存储箱没有足够空间收回留种蜜蜂，请腾出空位。")
-        os.sleep(1)
+        if not warned then
+            print("存储箱没有足够空间收回留种蜜蜂，请腾出空位。")
+            warned = true
+        end
+        os.sleep(recoveryPollInterval)
+        storageIndex = nil
+        local refreshed = archiveView(sideConfig)
+        storage.size, storage.slots = refreshed.size, refreshed.slots
     end
 end
 
-local function storeStableOffspring(sideConfig, offspring, reserveDroneSlot)
+local function storeStableOffspring(sideConfig, offspring, reserveDroneSlot, storage)
     for slot in pairs(offspring) do
         local bee = transposer.getStackInSlot(sideConfig.output, slot)
         local _, beeType = utility.getItemName(bee)
         if beeType == "Princess" or (beeType == "Drone" and
             (slot == reserveDroneSlot or utility.areGenesEqual(bee.individual))) then
-            storeRecoveredBee(sideConfig, slot, bee.size)
+            storage = storage or archiveView(sideConfig)
+            storeRecoveredBee(sideConfig, slot, bee.size, storage)
         elseif beeType == "Drone" then
             safeTransfer(sideConfig.output, sideConfig.garbage, bee.size, slot, "output", "garbage")
         end
@@ -556,6 +623,7 @@ local function getScannedOffspring(sideConfig)
     local lastProgress = computer.uptime()
     local nextReport = lastProgress + 5
     local nextDirectRead = lastProgress
+    local nextFullDirectRead = nextReport
     local lastCount = 0
     local warned = false
     while true do
@@ -564,10 +632,20 @@ local function getScannedOffspring(sideConfig)
             return offspring
         end
         local now = computer.uptime()
-        if now >= nextDirectRead then
-            offspring, scanned, returned = readScanResults(sideConfig.output, outputSize, true)
-            if scanned.Princess >= expected.Princess and scanned.Drone >= expected.Drone then
-                return offspring
+        if transposer.getAllStacks and outputSize <= 108 and now >= nextDirectRead then
+            local regularSlots = math.min(outputSize, 5)
+            local directOffspring, directScanned, directReturned = readScanResults(sideConfig.output, regularSlots, true)
+            if directScanned.Princess >= expected.Princess and directScanned.Drone >= expected.Drone then
+                return directOffspring
+            end
+            if regularSlots == outputSize then
+                scanned, returned = directScanned, directReturned
+            elseif now >= nextFullDirectRead then
+                offspring, scanned, returned = readScanResults(sideConfig.output, outputSize, true)
+                if scanned.Princess >= expected.Princess and scanned.Drone >= expected.Drone then
+                    return offspring
+                end
+                nextFullDirectRead = computer.uptime() + 5
             end
             nextDirectRead = computer.uptime() + 0.5
         end
@@ -925,9 +1003,7 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
     local scanCount = 0
 
     while(not isPure) or (not isGeneticallyPerfect) do
-        while(not cycleIsDone(sideConfig)) do
-            os.sleep(1)
-        end
+        waitForBeeCycle(sideConfig)
         print("扫描蜜蜂中")
         local offspring = getScannedOffspring(sideConfig)
         scanCount = 0
@@ -936,9 +1012,7 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
         end
         if scanCount == 0 then
             print("蜂箱中的蜜蜂已被取出，请放回一只公主蜂和一只雄蜂。")
-            while(not cycleIsDone(sideConfig)) do
-                os.sleep(1)
-            end
+            waitForBeeCycle(sideConfig)
             print("正在继续育种……")
             goto continue
         end
@@ -1075,10 +1149,8 @@ function utility.breedByMutatron(beeName, breedData, sideConfig, breeder, acclim
     -- princess and drone transferred to mutatron
 
     -- wait until mutatron done, transfer queen to breeder
-    while transposer.getStackInSlot(sideConfig.output, 1) == nil do
-        os.sleep(1)
-    end
-    if transposer.getStackInSlot(sideConfig.output, 1).name == "gendustry:Waste" then
+    local mutation = waitForMachineOutput(sideConfig, 1, "诱变机")
+    if mutation.name == "gendustry:Waste" then
         print("诱变失败，公主蜂和雄蜂已死亡，可以重试。")
         safeTransfer(sideConfig.output, sideConfig.garbage, 64, 1, "output", "garbage")
         return false, "retry"
@@ -1171,9 +1243,7 @@ function utility.breedByMutatron(beeName, breedData, sideConfig, breeder, acclim
         safeTransfer(sideConfig.output, sideConfig.scanner, 64, bestDroneSlot, "output", "imprinter", config.slot.scanner.Imprinter)
         bestDroneSlot = config.slot.output.imprinted
         -- we always output imprinted drones to this slot to prevent some stacking issues
-        while transposer.getStackInSlot(sideConfig.output, bestDroneSlot) == nil do
-            os.sleep(1)
-        end
+        waitForMachineOutput(sideConfig, bestDroneSlot, "工业压印机")
 
         if (princessPureness + bestDronePureness) == 4 then
             print("目标蜜蜂的种群信息为纯合子")
@@ -1233,42 +1303,52 @@ local function continueImprinting(sideConfig, princessSlot, droneSlot, offspring
     storeStableOffspring(sideConfig, offspring)
 end
 
-local function discardOldImprintDrones(sideConfig, side, princess, beeName)
-    local isStorage = side == sideConfig.storage
-    local stock = isStorage and getStorageIndex(sideConfig)
-    local slots = stock and stock.slots or getInventorySnapshot(side, transposer.getInventorySize(side))
+local function discardOldImprintDrones(sideConfig, side, princess, beeName, inventory, lastSlot)
     local species = princess.individual.active.species
-    local function discardIfOld(slot)
-        if stock and slot == stock.size then
-            return
+    local pending = {}
+    for slot, item in pairs(inventory) do
+        if slot <= lastSlot and item.name == "Forestry:beeDroneGE"
+            and (not item.individual or not item.individual.displayName or item.individual.displayName == beeName) then
+            pending[slot] = true
         end
-        while true do
+    end
+    local warned = false
+    while next(pending) do
+        for slot in pairs(pending) do
             local bee = transposer.getStackInSlot(side, slot)
-            local name, beeType = utility.getItemName(bee)
-            if beeType ~= "Drone" or name ~= beeName or not (bee.individual.active and bee.individual.inactive) then
-                return
+            local name, kind = utility.getItemName(bee)
+            local individual = bee and bee.individual
+            local activeSpecies = individual and individual.active and individual.active.species
+            if kind == "Drone" and name == beeName and activeSpecies and individual.inactive
+                and (not species.uid or activeSpecies.uid == species.uid) and not isMatchingPair(princess, bee, beeName) then
+                local moved = transferItem(side, sideConfig.garbage, bee.size, slot)
+                if moved == bee.size then
+                    bee = nil
+                    pending[slot] = nil
+                elseif moved > 0 then
+                    bee = transposer.getStackInSlot(side, slot)
+                end
+            else
+                pending[slot] = nil
             end
-            local droneSpecies = bee.individual.active.species
-            if not droneSpecies or (species.uid and droneSpecies.uid ~= species.uid)
-                or isMatchingPair(princess, bee, beeName) then
-                return
-            end
-            local moved = transferItem(side, sideConfig.garbage, bee.size, slot)
-            if moved == 0 then
+            inventory[slot] = bee
+        end
+        if next(pending) then
+            if not warned then
                 print("杂物箱暂时无法接收旧雄蜂，请腾出空间。")
-                os.sleep(recoveryPollInterval)
+                warned = true
             end
+            os.sleep(recoveryPollInterval)
         end
     end
-    if stock then
-        for _, slot in ipairs(getBeeSlots(stock, beeName, "Drone")) do
-            discardIfOld(slot)
-        end
-    else
-        for slot in pairs(slots) do
-            discardIfOld(slot)
-        end
-    end
+end
+
+local function cleanImprintStorage(sideConfig, princess, beeName)
+    print("正在清理存储箱中该蜂种的旧雄蜂……")
+    local size = transposer.getInventorySize(sideConfig.storage)
+    local slots = getInventorySnapshot(sideConfig.storage, size)
+    discardOldImprintDrones(sideConfig, sideConfig.storage, princess, beeName, slots, size - 1)
+    return {size = size, slots = slots}
 end
 
 function utility.hasImprintedPair(beeName, sideConfig, targetGenes, princess, countLimit)
@@ -1349,7 +1429,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     local stabiliseTolerance = targetGenes ~= templateGenes
     local alreadyImprinted, matchingDroneCount = utility.hasImprintedPair(beeName, sideConfig, targetGenes, basePrincess, 16)
     if alreadyImprinted then
-        discardOldImprintDrones(sideConfig, sideConfig.storage, basePrincess, beeName)
+        cleanImprintStorage(sideConfig, basePrincess, beeName)
         print("该蜂种已有模板基因，跳过压印。")
         return false, matchingDroneCount
     end
@@ -1426,8 +1506,9 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
             toleranceCycles = toleranceCycles + 1
             if toleranceCycles >= config.imprintToleranceCycleLimit then
                 print("多轮自交后仍未固定温湿度耐受性，已将本轮后代送回存储箱。")
+                local storage = archiveView(sideConfig)
                 for slot, bee in pairs(offspring) do
-                    storeRecoveredBee(sideConfig, slot, bee.size)
+                    storeRecoveredBee(sideConfig, slot, bee.size, storage)
                 end
                 return false
             end
@@ -1456,12 +1537,13 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
         if (not stabiliseTolerance or pairHasMaxTolerance) and tostring(geneticSum) == tostring(config.targetSum*2)
             and isMatchingPair(princess, bestDrone, beeName) then
             print("基因压印成功。")
-            discardOldImprintDrones(sideConfig, sideConfig.storage, princess, beeName)
-            storeRecoveredBee(sideConfig, princessSlot, princess.size)
-            storeRecoveredBee(sideConfig, bestDroneSlot, bestDrone.size)
+            local storage = cleanImprintStorage(sideConfig, princess, beeName)
+            print("正在归档压印后的留种蜂……")
+            storeRecoveredBee(sideConfig, princessSlot, princess.size, storage)
+            storeRecoveredBee(sideConfig, bestDroneSlot, bestDrone.size, storage)
             print("基因压印蜜蜂已移至存储箱。")
-            discardOldImprintDrones(sideConfig, sideConfig.output, princess, beeName)
-            storeStableOffspring(sideConfig, offspring)
+            discardOldImprintDrones(sideConfig, sideConfig.output, princess, beeName, offspring, math.huge)
+            storeStableOffspring(sideConfig, offspring, nil, storage)
             return true
         end
 
@@ -1715,18 +1797,7 @@ function utility.getItemName(bee)
         return nil, nil
     end
 
-    local species = bee.individual.displayName
-
-    local type = nil
-    if bee.name == "Forestry:beeQueenGE" then
-        type = "Queen"
-    elseif bee.name == "Forestry:beePrincessGE" then
-        type = "Princess"
-    elseif bee.name == "Forestry:beeDroneGE" then
-        type = "Drone"
-    end
-
-    return species, type
+    return bee.individual.displayName, beeTypes[bee.name]
 end
 
 function utility.checkPrincess(sideConfig, beeName, speciesUid)
@@ -2123,8 +2194,17 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
     print("调整后的蜂后已移至蜂箱。")
 
     local waitingForPlayer = false
-    while not cycleIsDone(sideConfig) and not (IsBeeCycleStarted(sideConfig) and breeder.canBreed()) do
-        if not waitingForPlayer then
+    local warned = false
+    while true do
+        local done, hadProducts, blocked = cycleIsDone(sideConfig, true)
+        if done or (not hadProducts and IsBeeCycleStarted(sideConfig) and breeder.canBreed()) then
+            break
+        end
+        if blocked and not warned then
+            print(breederOutputBlocked)
+        end
+        warned = blocked
+        if not hadProducts and not waitingForPlayer then
             print("警告：蜂后调整耐受性后仍无法繁育，请检查蜂后和蜂箱环境。")
             if not (temperatureOK and humidityOK) then
                 print("蜂后未达到配置中的温湿度耐受要求，请检查蜂箱的实际温湿度。")
@@ -2169,12 +2249,7 @@ function utility.forceImprintIfNeeded(containerSide, containerSlot, sideConfig)
 
     print("正在将蜜蜂送往压印机。")
     safeTransfer(sideConfig.scanner, sideConfig.scanner, 64, config.slot.scanner.cache, "cache", "imprinter", config.slot.scanner.Imprinter)
-    while (transposer.getStackInSlot(sideConfig.output, config.slot.output.imprinted) == nil) do
-        os.sleep(1)
-    end
-    -- imprinted bee/waste in output#imprinted
-
-    bee = transposer.getStackInSlot(sideConfig.output, config.slot.output.imprinted)
+    bee = waitForMachineOutput(sideConfig, config.slot.output.imprinted, "工业压印机")
     if bee.name == "gendustry:Waste" then
         print("蜜蜂在压印时死亡。")
         -- move waste to garbage
@@ -2218,18 +2293,21 @@ function utility.hasForcedImprintGenes(bee)
 end
 
 safeTransfer = function(sideIn, sideOut, amount, slot, sideInName, sideOutName, slotOut, noWarn)
-    noWarn = noWarn or false
-    local transferSuccess = transferItem(sideIn, sideOut, amount, slot, slotOut)
-
-    if transferSuccess == 0 and transposer.getStackInSlot(sideIn, slot) ~= nil then
-        if not noWarn then
-            print("转移物品失败，是不是箱子满了或者有杂物没拿出来")
+    local remaining = amount
+    local warned = false
+    while remaining > 0 do
+        local moved = transferItem(sideIn, sideOut, remaining, slot, slotOut)
+        remaining = remaining - moved
+        if remaining == 0 or not transposer.getStackInSlot(sideIn, slot) then
+            return
         end
-        local remaining = amount
-        while remaining > 0 and transposer.getStackInSlot(sideIn, slot) ~= nil do
-            os.sleep(inventoryPollInterval)
-            transferSuccess = transferItem(sideIn, sideOut, remaining, slot, slotOut)
-            remaining = remaining - transferSuccess
+        if moved == 0 then
+            if not warned and not noWarn then
+                print("转移物品失败，是不是箱子满了或者有杂物没拿出来")
+                print(string.format("无法完成从 %s 到 %s 的转运，请检查目标容器和槽位。", sideInName, sideOutName))
+                warned = true
+            end
+            os.sleep(recoveryPollInterval)
         end
     end
 end
@@ -2243,16 +2321,31 @@ indexInTable = function(tbl, target)
     return 0
 end
 
-cycleIsDone = function(sideConfig)
-    for i=3,9 do
-        local item = transposer.getStackInSlot(sideConfig.breeder, i)
-        if item ~= nil then
-            local _,type = utility.getItemName(item)
-            if type == "Princess" then
+cycleIsDone = function(sideConfig, clearProducts)
+    local productSlots
+    for slot = 3, 9 do
+        local item = transposer.getStackInSlot(sideConfig.breeder, slot)
+        if item then
+            local kind = beeTypes[item.name]
+            if kind == "Princess" and item.individual then
                 return true
+            elseif clearProducts and not kind then
+                productSlots = productSlots or {}
+                productSlots[#productSlots + 1] = slot
             end
         end
-    end 
+    end
+    if productSlots then
+        local blocked = false
+        for _, slot in ipairs(productSlots) do
+            local item = transposer.getStackInSlot(sideConfig.breeder, slot)
+            if item and not beeTypes[item.name] then
+                local moved = transferItem(sideConfig.breeder, sideConfig.garbage, item.size, slot)
+                blocked = moved < item.size or blocked
+            end
+        end
+        return false, true, blocked
+    end
     return false
 end
 

@@ -26,13 +26,18 @@ local function testBreeding()
     local warnings = 0
     local sleepAction
     local inputBlocked = false
+    local garbageBlocked = false
+    local garbageWarnings = 0
     local pulses = 0
     local transposer = {
         getInventorySize = function() return 16 end,
         getStackInSlot = function(side, slot) return inventories[side][slot] end,
         transferItem = function(from, to, amount, slot, dest)
             local item = inventories[from][slot]
-            if not item or (to == "scanner" and (inputBlocked or inventories[to][dest or 1])) then return 0 end
+            if not item or (to == "scanner" and (inputBlocked or inventories[to][dest or 1]))
+                or (to == "garbage" and garbageBlocked) then
+                return 0
+            end
             inventories[from][slot] = nil
             if not dest and to == "breeder" then
                 dest = item.name == "Forestry:beeDroneGE" and 2 or 1
@@ -95,6 +100,7 @@ local function testBreeding()
         require = function(name) return modules[name] or {} end,
         print = function(message)
             if message:find("扫描仪扫描超时", 1, true) then warnings = warnings + 1 end
+            if message:find("杂物箱无法接收蜂箱产物", 1, true) then garbageWarnings = garbageWarnings + 1 end
         end
     }, {__index = _G})
     local util = assert(load(read("lib/utility.lua"), "utility", "t", env))()
@@ -196,6 +202,103 @@ local function testBreeding()
     assert(util.findRobot() == "robot")
     local requestRobot = upvalue(util.findRobot, "requestRobot")
     assert(not requestRobot("robot", "place", "Block (A)-2"))
+
+    t = 0
+    local waitForBeeCycle = upvalue(util.populateBee, "waitForBeeCycle")
+    local drone = bee("Drone", 1)
+    local unscannedDrone = {name = "Forestry:beeDroneGE", size = 1}
+    local comb = {name = "Forestry:beeCombs", size = 2}
+    local brood = {[3] = comb, [4] = drone, [5] = unscannedDrone}
+    for slot = 6, 9 do brood[slot] = bee("Drone", 1) end
+    inventories.breeder, inventories.garbage = brood, {}
+    garbageBlocked = true
+    local blockedPolls = 0
+    local princess = bee("Princess", 1)
+    sleepAction = function(seconds)
+        assert(brood[4] == drone and brood[5] == unscannedDrone)
+        if brood[3] == comb then
+            assert(seconds == 1 and garbageWarnings == 1)
+            blockedPolls = blockedPolls + 1
+            garbageBlocked = blockedPolls < 2
+        else
+            assert(brood[3] == nil and inventories.garbage[1] == comb)
+            brood[3] = princess
+        end
+    end
+    waitForBeeCycle(side)
+    assert(blockedPolls == 2 and garbageWarnings == 1 and brood[3] == princess)
+    assert(brood[4] == drone and brood[5] == unscannedDrone)
+
+    t = 0
+    local oldDrone, otherOldDrone = bee("Drone", 2), bee("Drone", 3)
+    local unrelated = bee("Drone", 5)
+    unrelated.individual.displayName = "another species"
+    local matching = bee("Drone", 1)
+    local template = bee("Drone", 3)
+    inventories.storage = {[1] = oldDrone, [2] = otherOldDrone, [3] = unrelated, [4] = matching, [16] = template}
+    inventories.output = {[1] = princess, [2] = bee("Drone", 1, 2)}
+    local originalTransfer = transposer.transferItem
+    local blockFirst = true
+    local snapshots = 0
+    transposer.getAllStacks = function(sideName)
+        assert(sideName == "storage")
+        snapshots = snapshots + 1
+        return {getAll = function()
+            local slots = {}
+            for slot, item in pairs(inventories.storage) do slots[slot - 1] = item end
+            return slots
+        end}
+    end
+    transposer.transferItem = function(from, to, amount, slot, dest)
+        if from == "storage" and to == "garbage" and slot == 1 and blockFirst then
+            return 0
+        end
+        if from == "output" and to == "storage" then
+            assert(dest ~= 3 and dest ~= 16, "tried to stack incompatible drones or use template slot")
+            if slot == 2 then
+                assert(dest == 4)
+                matching.size = matching.size + amount
+                inventories.output[2] = nil
+                return amount
+            end
+        end
+        return originalTransfer(from, to, amount, slot, dest)
+    end
+    sleepAction = function()
+        assert(not inventories.storage[2], "a blocked slot prevented cleanup of another slot")
+        blockFirst = false
+    end
+    local clean = upvalue(util.imprintFromTemplate, "cleanImprintStorage")
+    local archive = upvalue(util.imprintFromTemplate, "storeRecoveredBee")
+    local view = clean(side, princess, "target")
+    archive(side, 1, 1, view)
+    archive(side, 2, 2, view)
+    assert(snapshots == 1 and not next(inventories.output))
+    assert(inventories.storage[1] == princess and matching.size == 3)
+    assert(inventories.storage[3] == unrelated and inventories.storage[16] == template)
+
+    local waitForMachineOutput = upvalue(util.breedByMutatron, "waitForMachineOutput")
+    sleepAction = function()
+        if t >= 5 then inventories.output[3] = drone end
+    end
+    assert(waitForMachineOutput(side, 3, "工业压印机") == drone)
+
+    local safeTransfer = upvalue(collect, "safeTransfer")
+    inventories.output[3] = bee("Drone", 1, 3)
+    local amounts = {}
+    transposer.transferItem = function(from, to, amount, slot)
+        amounts[#amounts + 1] = amount
+        local remaining = inventories[from][slot].size
+        if remaining > 1 then
+            inventories[from][slot].size = remaining - 1
+        else
+            inventories[from][slot] = nil
+        end
+        return 1
+    end
+    sleepAction = function() error("transfer slept despite progress") end
+    safeTransfer("output", "garbage", 3, 3, "output", "garbage")
+    assert(table.concat(amounts, ",") == "3,2,1" and not inventories.output[3])
 end
 
 local function testInstaller()
