@@ -113,6 +113,9 @@ local function testBreeding()
     inventories.breeder[3] = bee("Princess", 1)
     inventories.breeder[4] = bee("Drone", 1)
     inventories.breeder[5] = bee("Drone", 1)
+    local leftoverComb = {name = "Forestry:beeCombs", size = 1}
+    inventories.breeder[6] = leftoverComb
+    garbageBlocked = true
     for slot = 3, 5 do
         inventories.breeder[slot].individual.active = nil
     end
@@ -130,6 +133,9 @@ local function testBreeding()
     local collect = upvalue(util.populateBee, "getScannedOffspring")
     local offspring = collect(side)
     assert(offspring[1] and offspring[2].size == 2 and warnings == 2)
+    assert(inventories.breeder[6] == leftoverComb, "blocked debris prevented collecting offspring")
+    inventories.breeder[6] = nil
+    garbageBlocked = false
     inventories.output, inventories.scanner = {}, {}
     sleepAction = nil
 
@@ -276,6 +282,29 @@ local function testBreeding()
     assert(snapshots == 1 and not next(inventories.output))
     assert(inventories.storage[1] == princess and matching.size == 3)
     assert(inventories.storage[3] == unrelated and inventories.storage[16] == template)
+
+    local continueImprinting = upvalue(util.imprintFromTemplate, "continueImprinting")
+    transposer.transferItem = function(from, to, amount, slot, dest)
+        if from == "output" and to == "breeder" then
+            local item = inventories.output[slot]
+            assert(dest == (item.name == "Forestry:beeDroneGE" and 2 or 1))
+        end
+        return originalTransfer(from, to, amount, slot, dest)
+    end
+    local previousSnapshots = snapshots
+    inventories.storage = {}
+    view = nil
+    for round = 1, 2 do
+        local reserveDrone = bee("Drone", round + 4)
+        local scannedOffspring = {[1] = princess, [2] = drone, [3] = reserveDrone}
+        inventories.output = {[1] = princess, [2] = drone, [3] = reserveDrone}
+        inventories.breeder = {}
+        view = continueImprinting(side, 1, 2, scannedOffspring, view)
+        assert(inventories.breeder[1] == princess and inventories.breeder[2] == drone)
+        assert(not next(inventories.output))
+        assert(inventories.storage[round] == reserveDrone)
+    end
+    assert(snapshots == previousSnapshots + 1, "each round reread storage")
 
     local waitForMachineOutput = upvalue(util.breedByMutatron, "waitForMachineOutput")
     sleepAction = function()

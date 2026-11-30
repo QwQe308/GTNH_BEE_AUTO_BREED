@@ -545,6 +545,7 @@ local function storeStableOffspring(sideConfig, offspring, reserveDroneSlot, sto
             safeTransfer(sideConfig.output, sideConfig.garbage, bee.size, slot, "output", "garbage")
         end
     end
+    return storage
 end
 
 local function readScanResults(output, outputSize, readSlotsDirectly)
@@ -570,13 +571,14 @@ local function getScannedOffspring(sideConfig)
     local scannerSlots = math.min(5, transposer.getInventorySize(sideConfig.scanner))
     local expected = {Princess = 0, Drone = 0}
     local pending = {}
+    local products = {}
     for slot = 3, 9 do
         local item = transposer.getStackInSlot(sideConfig.breeder, slot)
         if item then
-            local _, beeType = utility.getItemName(item)
+            local beeType = beeTypes[item.name]
             if beeType == "Princess" or beeType == "Drone" then
                 expected[beeType] = expected[beeType] + item.size
-                if item.individual.active and item.individual.inactive then
+                if item.individual and item.individual.active and item.individual.inactive then
                     repeat
                         safeTransfer(sideConfig.breeder, sideConfig.output, item.size, slot, "breeder", "output")
                         item = transposer.getStackInSlot(sideConfig.breeder, slot)
@@ -584,13 +586,18 @@ local function getScannedOffspring(sideConfig)
                 else
                     pending[slot] = item.size
                 end
-            else
-                safeTransfer(sideConfig.breeder, sideConfig.garbage, item.size, slot, "breeder", "garbage")
+            elseif not beeType then
+                products[slot] = item.size
             end
         end
     end
     if expected.Princess + expected.Drone == 0 then
         return {}
+    end
+
+    -- Let the scanner start before clearing products from the breeder.
+    for slot, count in pairs(products) do
+        transferItem(sideConfig.breeder, sideConfig.garbage, count, slot)
     end
 
     local lastSubmission = computer.uptime()
@@ -1297,10 +1304,16 @@ function utility.getImprintTargetGenes(templateGenes, acclimatiserConfig)
     return target
 end
 
-local function continueImprinting(sideConfig, princessSlot, droneSlot, offspring)
-    safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
-    safeTransfer(sideConfig.output, sideConfig.breeder, 1, droneSlot, "output", "breeder")
-    storeStableOffspring(sideConfig, offspring)
+local function continueImprinting(sideConfig, princessSlot, droneSlot, offspring, storage)
+    safeTransfer(sideConfig.output, sideConfig.breeder, 1, droneSlot, "output", "breeder", 2)
+    safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder", 1)
+    if offspring[princessSlot].size == 1 then
+        offspring[princessSlot] = nil
+    end
+    if offspring[droneSlot].size == 1 then
+        offspring[droneSlot] = nil
+    end
+    return storeStableOffspring(sideConfig, offspring, nil, storage)
 end
 
 local function discardOldImprintDrones(sideConfig, side, princess, beeName, inventory, lastSlot)
@@ -1457,12 +1470,15 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     safeTransfer(sideConfig.storage, sideConfig.breeder, 1, basePrincessSlot, "storage", "breeder")
     safeTransfer(sideConfig.storage, sideConfig.breeder, 1, firstDroneSlot, "storage", "breeder")
     local missingTolerance = stabiliseTolerance and getMissingTolerance(basePrincess, firstDrone)
-    
+    local archiveStorage
+
     while true do
         local princess, princessSlot, bestDrone, bestDroneSlot
         local princessScore, princessPureness = 0, 0
         local bestDroneScore, bestDronePureness, bestDroneTolerance = -1, 0, -1
-        waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, missingTolerance)
+        if waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, missingTolerance) then
+            archiveStorage = nil
+        end
         print("正在扫描……")
         local offspring = getScannedOffspring(sideConfig)
         if next(offspring) == nil then
@@ -1523,8 +1539,11 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
             end
             missingTolerance = getMissingTolerance(princess, nextDrone)
             safeTransfer(droneSide, sideConfig.breeder, 1, droneSlot, droneContainer, "breeder")
+            if archiveStorage and droneSide == sideConfig.storage then
+                archiveStorage.slots[droneSlot] = transposer.getStackInSlot(sideConfig.storage, droneSlot)
+            end
             safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
-            storeStableOffspring(sideConfig, offspring)
+            archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage)
             goto continue
         end
         if stabilisingTolerance then
@@ -1551,7 +1570,8 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
             print("公主蜂和雄蜂均为原品种的纯合子。")
             if utility.hasTargetGenes(princess, bestDrone, targetGenes, stabiliseTolerance) then
                 print("现有亲本可繁育出目标基因，继续繁育。")
-                continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring)
+                missingTolerance = stabiliseTolerance and getMissingTolerance(princess, bestDrone)
+                archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage)
             else
                 local nextDroneSlot, nextDrone = utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, basePrincess)
                 if nextDroneSlot then
@@ -1571,7 +1591,10 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 missingTolerance = stabiliseTolerance and getMissingTolerance(princess, nextDrone)
                 safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
                 safeTransfer(sideConfig.storage, sideConfig.breeder, 1, nextDroneSlot, "storage", "breeder")
-                storeStableOffspring(sideConfig, offspring)
+                if archiveStorage and nextDroneSlot < archiveStorage.size then
+                    archiveStorage.slots[nextDroneSlot] = transposer.getStackInSlot(sideConfig.storage, nextDroneSlot)
+                end
+                archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage)
             end
 
         elseif (princessPureness + bestDronePureness) == 0 then
@@ -1583,7 +1606,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 print("已找到备用雄蜂，基因评分：" .. bestReserveScore .. "/" .. config.targetSum)
                 safeTransfer(sideConfig.garbage, sideConfig.breeder, 1, bestReserveSlot, "garbage", "breeder")
                 safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
-                storeStableOffspring(sideConfig, offspring)
+                archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage)
             else
                 print("找不到备用雄蜂，改用原品种的雄蜂。")
                 local nextDrone = transposer.getStackInSlot(sideConfig.storage, baseDroneSlot)
@@ -1595,13 +1618,18 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 missingTolerance = stabiliseTolerance and getMissingTolerance(princess, nextDrone)
                 safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
                 safeTransfer(sideConfig.storage, sideConfig.breeder, 1, baseDroneSlot, "storage", "breeder")
-                storeStableOffspring(sideConfig, offspring)
+                if archiveStorage and baseDroneSlot < archiveStorage.size then
+                    archiveStorage.slots[baseDroneSlot] = transposer.getStackInSlot(sideConfig.storage, baseDroneSlot)
+                end
+                archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage)
             end
         elseif (princessPureness + bestDronePureness) == 1 then
             print("后代可能失去原品种。")
-            continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring)
+            missingTolerance = stabiliseTolerance and getMissingTolerance(princess, bestDrone)
+            archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage)
         else
-            continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring)
+            missingTolerance = stabiliseTolerance and getMissingTolerance(princess, bestDrone)
+            archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage)
         end
         ::continue::
     end
