@@ -400,7 +400,7 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
     end
 end
 
-waitForBeeCycle = function(sideConfig, breeder, acclimatiserConfig, missingTolerance, verifiedMaxTolerance)
+waitForBeeCycle = function(sideConfig, breeder, acclimatiserConfig, missingTolerance, verifiedMaxTolerance, excludedDroneSpecies)
     local checkTolerance = not verifiedMaxTolerance and breeder and acclimatiserConfig and acclimatiserConfig.useAcclimatiser
     local adjusted
     local warned = false
@@ -414,7 +414,7 @@ waitForBeeCycle = function(sideConfig, breeder, acclimatiserConfig, missingToler
         end
         warned = blocked
         if checkTolerance and not hadProducts and IsBeeCycleStarted(sideConfig) then
-            adjusted = utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, missingTolerance)
+            adjusted = utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, missingTolerance, excludedDroneSpecies)
             checkTolerance = false
         else
             os.sleep(blocked and recoveryPollInterval or (checkTolerance and missingTolerance and 0.05 or inventoryPollInterval))
@@ -533,12 +533,22 @@ local function storeRecoveredBee(sideConfig, outputSlot, count, storage)
     end
 end
 
-local function storeStableOffspring(sideConfig, offspring, reserveDroneSlot, storage)
+local function isExcludedDrone(bee, species)
+    if not species or not bee or beeTypes[bee.name] ~= "Drone" then
+        return false
+    end
+    local individual = bee.individual
+    local active = individual and individual.active and individual.active.species
+    return active and (species.uid and active.uid == species.uid
+        or not species.uid and active.name == species.name)
+end
+
+local function storeStableOffspring(sideConfig, offspring, reserveDroneSlot, storage, excludedDroneSpecies)
     for slot in pairs(offspring) do
         local bee = transposer.getStackInSlot(sideConfig.output, slot)
         local _, beeType = utility.getItemName(bee)
         if beeType == "Princess" or (beeType == "Drone" and
-            (slot == reserveDroneSlot or utility.areGenesEqual(bee.individual))) then
+            (not isExcludedDrone(bee, excludedDroneSpecies) and (slot == reserveDroneSlot or utility.areGenesEqual(bee.individual)))) then
             storage = storage or archiveView(sideConfig)
             storeRecoveredBee(sideConfig, slot, bee.size, storage)
         elseif beeType == "Drone" then
@@ -1347,7 +1357,7 @@ function utility.getImprintTargetGenes(templateGenes, acclimatiserConfig)
     return target
 end
 
-local function continueImprinting(sideConfig, princessSlot, droneSlot, offspring, storage)
+local function continueImprinting(sideConfig, princessSlot, droneSlot, offspring, storage, excludedDroneSpecies)
     safeTransfer(sideConfig.output, sideConfig.breeder, 1, droneSlot, "output", "breeder", 2)
     safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder", 1)
     if offspring[princessSlot].size == 1 then
@@ -1356,7 +1366,7 @@ local function continueImprinting(sideConfig, princessSlot, droneSlot, offspring
     if offspring[droneSlot].size == 1 then
         offspring[droneSlot] = nil
     end
-    return storeStableOffspring(sideConfig, offspring, nil, storage)
+    return storeStableOffspring(sideConfig, offspring, nil, storage, excludedDroneSpecies)
 end
 
 local function discardOldImprintDrones(sideConfig, side, princess, beeName, inventory, lastSlot)
@@ -1481,6 +1491,12 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     if templateGenes == nil then
         templateGenes = templateDrone.individual.active
     end
+    local excludedDroneSpecies = templateGenes.species
+    local originalSpecies = basePrincess.individual.active.species
+    if excludedDroneSpecies and (excludedDroneSpecies.uid and excludedDroneSpecies.uid == originalSpecies.uid
+        or not excludedDroneSpecies.uid and excludedDroneSpecies.name == originalSpecies.name) then
+        excludedDroneSpecies = nil
+    end
     local targetGenes = utility.getImprintTargetGenes(templateGenes, acclimatiserConfig)
     local stabiliseTolerance = targetGenes ~= templateGenes
     local alreadyImprinted, matchingDroneCount = utility.hasImprintedPair(beeName, sideConfig, targetGenes, basePrincess, 16)
@@ -1519,7 +1535,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
         local princess, princessSlot, bestDrone, bestDroneSlot
         local princessScore, princessPureness = 0, 0
         local bestDroneScore, bestDronePureness, bestDroneTolerance = -1, 0, -1
-        if waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, missingTolerance) then
+        if waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, missingTolerance, nil, excludedDroneSpecies) then
             archiveStorage = nil
         end
         print("正在扫描……")
@@ -1567,7 +1583,11 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 print("多轮自交后仍未固定温湿度耐受性，已将本轮后代送回存储箱。")
                 local storage = archiveView(sideConfig)
                 for slot, bee in pairs(offspring) do
-                    storeRecoveredBee(sideConfig, slot, bee.size, storage)
+                    if isExcludedDrone(bee, excludedDroneSpecies) then
+                        safeTransfer(sideConfig.output, sideConfig.garbage, bee.size, slot, "output", "garbage")
+                    else
+                        storeRecoveredBee(sideConfig, slot, bee.size, storage)
+                    end
                 end
                 return false
             end
@@ -1586,7 +1606,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 archiveStorage.slots[droneSlot] = transposer.getStackInSlot(sideConfig.storage, droneSlot)
             end
             safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
-            archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage)
+            archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage, excludedDroneSpecies)
             goto continue
         end
         if stabilisingTolerance then
@@ -1605,7 +1625,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
             storeRecoveredBee(sideConfig, bestDroneSlot, bestDrone.size, storage)
             print("基因压印蜜蜂已移至存储箱。")
             discardOldImprintDrones(sideConfig, sideConfig.output, princess, beeName, offspring, math.huge)
-            storeStableOffspring(sideConfig, offspring, nil, storage)
+            storeStableOffspring(sideConfig, offspring, nil, storage, excludedDroneSpecies)
             return true
         end
 
@@ -1614,7 +1634,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
             if utility.hasTargetGenes(princess, bestDrone, targetGenes, stabiliseTolerance) then
                 print("现有亲本可繁育出目标基因，继续繁育。")
                 missingTolerance = stabiliseTolerance and getMissingTolerance(princess, bestDrone)
-                archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage)
+                archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage, excludedDroneSpecies)
             else
                 local nextDroneSlot, nextDrone = utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, basePrincess)
                 if nextDroneSlot then
@@ -1637,7 +1657,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 if archiveStorage and nextDroneSlot < archiveStorage.size then
                     archiveStorage.slots[nextDroneSlot] = transposer.getStackInSlot(sideConfig.storage, nextDroneSlot)
                 end
-                archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage)
+                archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage, excludedDroneSpecies)
             end
 
         elseif (princessPureness + bestDronePureness) == 0 then
@@ -1649,12 +1669,12 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 print("已找到备用雄蜂，基因评分：" .. bestReserveScore .. "/" .. config.targetSum)
                 safeTransfer(sideConfig.garbage, sideConfig.breeder, 1, bestReserveSlot, "garbage", "breeder")
                 safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
-                archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage)
+                archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage, excludedDroneSpecies)
             else
                 print("找不到备用雄蜂，改用原品种的雄蜂。")
                 local nextDrone = transposer.getStackInSlot(sideConfig.storage, baseDroneSlot)
                 if not nextDrone then
-                    storeStableOffspring(sideConfig, offspring, bestDroneSlot)
+                    storeStableOffspring(sideConfig, offspring, bestDroneSlot, archiveStorage, excludedDroneSpecies)
                     print("原品种的雄蜂已用完，程序终止。")
                     return false
                 end
@@ -1664,15 +1684,15 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 if archiveStorage and baseDroneSlot < archiveStorage.size then
                     archiveStorage.slots[baseDroneSlot] = transposer.getStackInSlot(sideConfig.storage, baseDroneSlot)
                 end
-                archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage)
+                archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage, excludedDroneSpecies)
             end
         elseif (princessPureness + bestDronePureness) == 1 then
             print("后代可能失去原品种。")
             missingTolerance = stabiliseTolerance and getMissingTolerance(princess, bestDrone)
-            archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage)
+            archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage, excludedDroneSpecies)
         else
             missingTolerance = stabiliseTolerance and getMissingTolerance(princess, bestDrone)
-            archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage)
+            archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage, excludedDroneSpecies)
         end
         ::continue::
     end
@@ -2137,7 +2157,8 @@ local function findRecoveredQueen(sideConfig, recovery)
                         recovery.scans[key] = pending > item.size and pending - item.size or nil
                     end
                 end
-                local keep = beeType == "Princess" or (beeType == "Drone" and utility.areGenesEqual(item.individual))
+                local keep = beeType == "Princess" or (beeType == "Drone" and not isExcludedDrone(item, recovery.excludedDroneSpecies)
+                    and utility.areGenesEqual(item.individual))
                 if keep then
                     storeRecoveredBee(sideConfig, slot, item.size)
                 else
@@ -2205,11 +2226,11 @@ local function adjustQueenTolerance(sideConfig, acclimatiserConfig, gene, machin
     end
 end
 
-function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, missingTolerance)
+function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, missingTolerance, excludedDroneSpecies)
     if not IsBeeCycleStarted(sideConfig) or (not missingTolerance and breeder.canBreed()) then
         return
     end
-    local recovery = {scans = {}}
+    local recovery = {scans = {}, excludedDroneSpecies = excludedDroneSpecies}
     local pendingSlot = config.slot.scanner.ToBeAcc
     if missingTolerance then
         print("亲本缺少一项或多项全 5 耐受基因，正在检查蜂后能否补足……")

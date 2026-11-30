@@ -315,6 +315,24 @@ local function testBreeding()
     end
     assert(snapshots == previousSnapshots + 1, "each round reread storage")
 
+    local templateSpecies = {name = "template", uid = "template-uid"}
+    local templateChild = bee("Drone", 1)
+    templateChild.individual.displayName = templateSpecies.name
+    templateChild.individual.active.species = templateSpecies
+    local existingTemplate = bee("Drone", 1)
+    existingTemplate.individual.displayName = templateSpecies.name
+    existingTemplate.individual.active.species = templateSpecies
+    inventories.storage = {[16] = existingTemplate}
+    inventories.garbage = {}
+    local targetChild = bee("Drone", 1)
+    inventories.output = {[1] = princess, [2] = drone, [3] = templateChild, [4] = targetChild}
+    inventories.breeder = {}
+    local offspring = {[1] = princess, [2] = drone, [3] = templateChild, [4] = targetChild}
+    continueImprinting(side, 1, 2, offspring, nil, templateSpecies)
+    assert(inventories.garbage[1] == templateChild)
+    assert(inventories.storage[1] == targetChild and inventories.storage[16] == existingTemplate)
+    assert(not next(inventories.output))
+
     local waitForMachineOutput = upvalue(util.breedByMutatron, "waitForMachineOutput")
     sleepAction = function()
         if t >= 5 then inventories.output[3] = drone end
