@@ -2202,6 +2202,10 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
         print("蜂后无法繁育，正在检查温湿度耐受性……")
     end
 
+    -- The cycle may finish while canBreed() or the console output yields.
+    if not IsBeeCycleStarted(sideConfig) or cycleIsDone(sideConfig) then
+        return
+    end
     print("正在触发拆除装置，从蜂箱取回蜂后。")
     component.redstone.setOutput(sideConfig.apiaryBreaker, 15)
     os.sleep(config.blockBreakerRedstoneInterval)

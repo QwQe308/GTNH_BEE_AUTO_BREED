@@ -173,6 +173,15 @@ local function testBreeding()
     assert(util.adjustToleranceIfNeeded({canBreed = function() return canBreed end}, side, {temperature = 1, humidity = 1}))
     assert(polls == 3 and pulses == 1 and inventories.breeder[1])
 
+    local finishedPrincess = bee("Princess", 1)
+    local apiary = {canBreed = function()
+        -- Checking canBreed may flush a princess into the output inventory.
+        inventories.breeder[9] = finishedPrincess
+        return false
+    end}
+    assert(not util.adjustToleranceIfNeeded(apiary, side, {}))
+    assert(inventories.breeder[9] == finishedPrincess and pulses == 1)
+
     t = 0
     inventories.breeder, inventories.garbage, inventories.storage = {}, {}, {}
     local original = bee("Princess", 1)
