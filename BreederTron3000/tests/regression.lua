@@ -173,7 +173,7 @@ local function testBreeding()
     assert(util.adjustToleranceIfNeeded({canBreed = function() return canBreed end}, side, {temperature = 1, humidity = 1}))
     assert(polls == 3 and pulses == 1 and inventories.breeder[1])
 
-    local finishedPrincess = bee("Princess", 1)
+    local finishedPrincess = {name = "Forestry:beePrincessGE", size = 1}
     local apiary = {canBreed = function()
         -- Checking canBreed may flush a princess into the output inventory.
         inventories.breeder[9] = finishedPrincess
@@ -359,11 +359,50 @@ local function testBreeding()
     transfers = {}
     inventories.breeder = {[3] = parentPrincess, [4] = parentDrone}
     local readStack = transposer.getStackInSlot
-    transposer.getStackInSlot = function() error("successful transfer should not poll slots") end
+    local reads = 0
+    transposer.getStackInSlot = function(sideName, slot)
+        assert(sideName == "breeder" and slot == 2)
+        reads = reads + 1
+        return readStack(sideName, slot)
+    end
     sleepAction = function() error("successful transfer should not sleep") end
     loadPopulationPair(side, "breeder", 4, "breeder", 3)
     transposer.getStackInSlot = readStack
-    assert(table.concat(transfers, ",") == "2,1")
+    assert(table.concat(transfers, ",") == "2,1" and reads == 1)
+
+    transfers = {}
+    inventories.breeder = {[3] = parentPrincess, [4] = parentDrone}
+    transposer.transferItem = function(from, to, amount, slot, dest)
+        transfers[#transfers + 1] = dest
+        if dest == 2 then
+            inventories.breeder[4] = nil
+            return 1
+        end
+        return originalTransfer(from, to, amount, slot, dest)
+    end
+    sleepAction = function()
+        assert(table.concat(transfers, ",") == "2" and not inventories.breeder[1])
+        inventories.breeder[2] = parentDrone
+    end
+    assert(not loadPopulationPair(side, "breeder", 4, "breeder", 3))
+    assert(table.concat(transfers, ",") == "2,1" and inventories.breeder[1] == parentPrincess)
+
+    local getStableBrood = upvalue(util.populateBee, "getStableBrood")
+    inventories.breeder = {[3] = parentPrincess, [4] = unscannedDrone}
+    transposer.transferItem = function() error("a bee without metadata was treated as debris") end
+    assert(not getStableBrood(side, parentPrincess, "target"))
+    assert(inventories.breeder[3] == parentPrincess and inventories.breeder[4] == unscannedDrone)
+    inventories.breeder[4] = parentDrone
+    local princessSlot, droneSlot = getStableBrood(side, parentPrincess, "target")
+    assert(princessSlot == 3 and droneSlot == 4)
+
+    inventories.breeder = {[1] = bee("Queen", 1)}
+    sleepAction = function()
+        inventories.breeder[1], inventories.breeder[9] = nil, finishedPrincess
+    end
+    waitForBeeCycle(side, {canBreed = function() error("known max tolerance should skip climate rescue") end},
+        {useAcclimatiser = true}, nil, true)
+    assert(pulses == 1)
 end
 
 local function testInstaller()
