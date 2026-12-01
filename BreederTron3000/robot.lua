@@ -34,17 +34,19 @@ while true do
                 print("放置失败：" .. tostring(placed))
             end
             modem.send(sender, robotUtil.computerPort, command, id, ok and placed)
-        elseif command == "prepare" and type(argument) == "string" and argument ~= "" and type(block) == "string" then
-            local ok, success, condition, placed, reason = pcall(robotUtil.prepare, argument, block ~= "" and block or nil,
+        elseif (command == "prepare" or command == "inspect") and type(argument) == "string"
+            and argument ~= "" and type(block) == "string" then
+            local ok, success, condition, placed, reason, status = pcall(robotUtil[command], argument, block ~= "" and block or nil,
                 table.unpack(message, 10, message.n))
             if not ok then
                 reason = tostring(success)
                 success = false
             end
-            if reason then
+            if reason and command == "prepare" and status ~= "missing" then
                 print(reason)
             end
-            modem.send(sender, robotUtil.computerPort, command, id, success, condition or "", placed == true, reason or "")
+            modem.send(sender, robotUtil.computerPort, command, id, success, condition or "",
+                placed or false, reason or "", status or "")
         end
     end
 end

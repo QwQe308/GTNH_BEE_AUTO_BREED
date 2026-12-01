@@ -15,19 +15,19 @@ end
 
 -- Forestry climate categories and Forge biome tags are checked separately.
 local profiles = {
-    {key = "glacier", name = "冰川 Glacier（冰冷 / 干燥）", aliases = {"glacier"},
+    {key = "glacier", name = "冰川 Glacier（冰冷 / 干燥）（第 115、264 页）", aliases = {"glacier"},
         tags = {"snowy", "hills", "cold", "dead"}, temperature = "icy", humidity = "arid"},
-    {key = "iceMountains", name = "冰山 Ice Mountains（冰冷 / 普通）", aliases = {"ice mountains"},
+    {key = "iceMountains", name = "冰山 Ice Mountains（冰冷 / 普通）（第 148、237 页）", aliases = {"ice mountains"},
         tags = {"mountain", "snowy", "cold"}, temperature = "icy", humidity = "normal", legacySlot = 4},
-    {key = "extremeHills", name = "峭壁 Extreme Hills（寒冷 / 普通）", aliases = {"extreme hills"},
+    {key = "extremeHills", name = "峭壁 Extreme Hills（寒冷 / 普通）（第 103、147 页）", aliases = {"extreme hills"},
         tags = {"mountain", "hills"}, temperature = "cold", humidity = "normal"},
-    {key = "thicket", name = "灌木丛 Thicket（普通 / 干燥）", aliases = {"thicket"},
+    {key = "thicket", name = "灌木丛 Thicket（普通 / 干燥）（第 64、180 页）", aliases = {"thicket"},
         tags = {"plains", "forest", "dry", "dead", "dense"}, temperature = "normal", humidity = "arid"},
-    {key = "orchard", name = "果园 Orchard（普通 / 普通）", aliases = {"orchard"},
+    {key = "orchard", name = "果园 Orchard（普通 / 普通）（第 54、174 页）", aliases = {"orchard"},
         tags = {"forest", "plains", "lush", "sparse"}, temperature = "normal", humidity = "normal"},
-    {key = "mysticGrove", name = "神秘树林 Mystic Grove（普通 / 潮湿）", aliases = {"mystic grove"},
+    {key = "mysticGrove", name = "神秘树林 Mystic Grove（普通 / 潮湿）（第 51、387 页）", aliases = {"mystic grove"},
         tags = {"magical", "forest", "lush", "wet"}, temperature = "normal", humidity = "damp"},
-    {key = "crag", name = "峭壁 Crag（温暖 / 干燥）", aliases = {"crag"},
+    {key = "crag", name = "峭壁 Crag（温暖 / 干燥）（第 154、282、352 页）", aliases = {"crag"},
         tags = {"wasteland", "mountain", "spooky", "dead", "dry"}, temperature = "warm", humidity = "arid"},
     {key = "jungleEdge", name = "丛林边缘 JungleEdge（温暖 / 普通）", aliases = {"jungleedge", "jungle edge"},
         tags = {"hot", "wet", "jungle", "forest"}, temperature = "warm", humidity = "normal", legacySlot = 2},
@@ -206,7 +206,7 @@ local craftTimeout = 90
 
 function robotUtil.check()
     print("正在回报状态。")
-    return true, "prepare"
+    return true, "inspect"
 end
 
 local function selectBlock(block)
@@ -276,55 +276,41 @@ local function getME()
     return nil, "AE 取货需要已连接的 ME 升级。"
 end
 
-local function takeBlockFromME(label, deadline)
+local function findMEBlock(me, label)
+    local item
+    for _, candidate in ipairs(me.getItemsInNetwork({label = label})) do
+        if candidate.label == label and type(candidate.name) == "string" and type(candidate.damage) == "number"
+            and candidate.hasTag == false and candidate.size > 0 then
+            if item and (item.name ~= candidate.name or item.damage ~= candidate.damage) then
+                return nil, "manual", "AE 中有多种同名基底，请将正确的方块放入机器人背包：" .. label
+            end
+            item = candidate
+        end
+    end
+    if not item then
+        return nil, "missing", "请手动制造基底并放入 AE：" .. label
+    end
+    return item, "ready"
+end
+
+local function takeBlockFromME(label)
     local me, reason = getME()
     if not me then
         return nil, reason
+    end
+    local item, status, why = findMEBlock(me, label)
+    if not item then
+        return nil, why, status
     end
     local slot = emptySlot()
     if not slot then
         return nil, "机器人背包没有空槽。"
     end
-
-    local item, recipe
-    local function matches(block)
-        return block and block.label == label and type(block.name) == "string"
-            and type(block.damage) == "number" and block.hasTag == false
-    end
-    for _, candidate in ipairs(me.getItemsInNetwork({label = label})) do
-        if matches(candidate) and candidate.size > 0 then
-            if item and (item.name ~= candidate.name or item.damage ~= candidate.damage) then
-                return nil, "AE 中有多种同名基底，请将正确的方块放入机器人背包：" .. label
-            end
-            item = candidate
-        end
-    end
-    if item then
-        robot.select(slot)
-        if me.requestItems({name = item.name, damage = item.damage, size = 1}) == 1 then
-            return slot
-        end
-        return nil, "AE 库存已变化，未能取到基底：" .. label
-    end
-
-    if me.getCraftables then
-        for _, candidate in ipairs(me.getCraftables({label = label})) do
-            local output = candidate.getStack()
-            if matches(output) then
-                if recipe then
-                    return nil, "AE 中有多个同名基底配方，请将正确的方块放入机器人背包：" .. label
-                end
-                item, recipe = output, candidate
-            end
-        end
-    end
-    if not recipe then
-        return nil, "AE 中找不到同名的普通基底或配方：" .. label
-    end
     robot.select(slot)
-    return takeCraftedItem(recipe, function()
-        return me.requestItems({name = item.name, damage = item.damage, size = 1})
-    end, slot, label, deadline)
+    if me.requestItems({name = item.name, damage = item.damage, size = 1}) == 1 then
+        return slot
+    end
+    return nil, "AE 库存已变化，未能取到基底：" .. label, "missing"
 end
 
 local function takeBrewFromME(entry, expectedLabel, deadline, expectedHash)
@@ -401,19 +387,55 @@ local function throwBrew(slot)
     return thrown, failure
 end
 
+local function usesME()
+    return bindings and bindings.useME or (not bindings and settings.useME)
+end
+
+local function configuredBrew(beeName, conditions)
+    if not usesME() then return end
+    if bindings then
+        return chooseBrew(conditions)
+    end
+    local brew = (settings.brews or {})[beeName]
+    if type(brew) == "table" then
+        return brew, brew.condition
+    end
+end
+
+function robotUtil.inspect(beeName, block, ...)
+    if not atHome or not invControl then
+        return true, "", "manual", "请检查机器人是否已复位并装有物品栏控制器。"
+    end
+    local me = usesME() and getME()
+    local brew, coverage = configuredBrew(beeName, {...})
+    if brew and me and component.isAvailable("database") then
+        local database = component.database
+        local ok, sample = pcall(database.get, brew.slot)
+        if not ok or not sample or sample.label ~= brew.label or (brew.hash and database.computeHash(brew.slot) ~= brew.hash) then
+            coverage = nil
+        end
+    else
+        coverage = nil
+    end
+    if not block then
+        return true, coverage or "", "ready"
+    end
+    if selectBlock(block) then
+        return true, coverage or "", "ready"
+    end
+    if not me then
+        return true, coverage or "", "manual", "请准备基底并放入机器人背包：" .. block
+    end
+    local _, status, reason = findMEBlock(me, block)
+    return true, coverage or "", status, reason
+end
+
 function robotUtil.prepare(beeName, block, ...)
     if not atHome then
         return false, nil, false, "机器人尚未复位。"
     end
-    local useME = bindings and bindings.useME or (not bindings and settings.useME)
-    local brew, brewCondition
-    if useME then
-        if bindings then
-            brew, brewCondition = chooseBrew({...})
-        else
-            brew = (settings.brews or {})[beeName]
-        end
-    end
+    local useME = usesME()
+    local brew, brewCondition = configuredBrew(beeName, {...})
     if not brew and not block then
         return true, nil, false
     end
@@ -427,14 +449,14 @@ function robotUtil.prepare(beeName, block, ...)
     end
 
     local deadline = computer.uptime() + craftTimeout
-    local blockSlot, brewSlot, reason
+    local blockSlot, brewSlot, reason, blockStatus
     if block then
         blockSlot = selectBlock(block)
         if not blockSlot and useME then
-            blockSlot, reason = takeBlockFromME(block, deadline)
+            blockSlot, reason, blockStatus = takeBlockFromME(block)
         end
         if not blockSlot then
-            return false, nil, false, reason or ("机器人背包缺少基底：" .. block)
+            return false, nil, false, reason or ("机器人背包缺少基底：" .. block), blockStatus
         end
     end
     if brew then

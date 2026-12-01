@@ -218,6 +218,44 @@ local function testBreeding()
     local requestRobot = upvalue(util.findRobot, "requestRobot")
     assert(not requestRobot("robot", "place", "Block (A)-2"))
 
+    modem.broadcast = function(port, command, id)
+        messages = {{"modem_message", "computer", "robot", 3001, 0, command, id, true, "inspect"}}
+    end
+    local routeCondition = "Requires Stone as a foundation."
+    local route = {allele1 = {name = "A"}, allele2 = {name = "B"}, specialConditions = {routeCondition, "Requires the Moon."}}
+    local calls, notices = {}, {}
+    local inspections, prepared = 0, 0
+    modem.send = function(address, port, command, id, name, blockName, condition)
+        assert(address == "robot" and port == 3000 and name == "target" and blockName == "Stone")
+        assert(condition == routeCondition)
+        calls[#calls + 1] = command
+        if command == "inspect" then
+            inspections = inspections + 1
+            messages = {{"modem_message", "computer", "robot", 3001, 0, command, id, true, "",
+                inspections >= 3 and "ready" or "missing", inspections >= 3 and "" or "请手动制造基底并放入 AE：Stone"}}
+        elseif command == "prepare" then
+            prepared = prepared + 1
+            messages = {{"modem_message", "computer", "robot", 3001, 0, command, id, prepared == 2, "",
+                prepared == 2, "", prepared == 1 and "missing" or ""}}
+        else
+            error("unexpected robot command")
+        end
+    end
+    assert(util.findRobot() == "robot")
+    local originalPrint = env.print
+    env.print = function(message) notices[#notices + 1] = message end
+    env.io = {read = function() return "ok" end}
+    assert(util.confirmBreedingPlan({target = route}, "robot", false))
+    assert(table.concat(calls, ",") == "inspect")
+    assert(table.concat(notices, "\n"):find("请手动制造基底并放入 AE：Stone", 1, true))
+    assert(table.concat(notices, "\n"):find("Requires the Moon.", 1, true))
+    t, sleepAction = 0, nil
+    local prepareStep = upvalue(util.breed, "prepareBreedingStep")
+    local ready, _, placed = prepareStep("robot", "target", "Stone", route.specialConditions)
+    assert(ready and placed and t == 10)
+    assert(table.concat(calls, ",") == "inspect,prepare,inspect,inspect,prepare")
+    env.print = originalPrint
+
     t = 0
     local waitForBeeCycle = upvalue(util.populateBee, "waitForBeeCycle")
     local drone = bee("Drone", 1)
@@ -616,6 +654,17 @@ local function testRobotPreparation()
     cargo = {}
     assert(util.prepare("other", "Stone"))
     assert(table.concat(operations, ",") == "break,place")
+
+    operations, front, cargo = {}, true, {}
+    local listItems = me.getItemsInNetwork
+    me.getItemsInNetwork = function() return {} end
+    local craftQuery = me.getCraftables
+    me.getCraftables = function() error("foundation blocks must not be crafted automatically") end
+    local inspected, _, stock, reason = util.inspect("other", "Stone")
+    assert(inspected and stock == "missing" and reason:find("Stone", 1, true))
+    local prepared, _, _, _, status = util.prepare("other", "Stone")
+    assert(not prepared and status == "missing" and front and #operations == 0)
+    me.getItemsInNetwork, me.getCraftables = listItems, craftQuery
 
     operations, front, cargo = {}, true, {}
     me.getItemsInNetwork = function()

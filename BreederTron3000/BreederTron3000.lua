@@ -140,8 +140,8 @@ end
 
 print("检查存储箱中的现有蜜蜂...")
 local imprintMode = programMode == "imprint"
-local beeCount, templateDrone = util.listBeesInStorage(sideConfig, imprintMode)
-print("扫描完成")
+local beeCount, templateDrone = util.listBeesInStorage(sideConfig, imprintMode, programMode == "breed")
+print(programMode == "breed" and "库存检查完成" or "扫描完成")
 if beeCount == nil then
     print("存储箱没有蜜蜂！终止程序！")
     os.exit()
@@ -174,7 +174,7 @@ local function needsImprintStock(name)
         and not util.findImprintedStockDrone(name, sideConfig, targetGenes)
 end
 
-if programMode == "breed" or imprintMode then
+local function replenishStock()
     
     print("正在补充蜜蜂配对数量不足的情况...")
     for name,data in pairs(beeCount) do
@@ -184,6 +184,10 @@ if programMode == "breed" or imprintMode then
             end
         end
     end
+end
+
+if imprintMode then
+    replenishStock()
 end
 
 if programMode == "breed" then
@@ -206,10 +210,12 @@ if programMode == "breed" then
     end
 
     local breedingChain = util.createBreedingChain(targetBee, breeder, sideConfig, beeCount) 
-    print("计划育种列表：")
-    for beeName,breedData in pairs(breedingChain) do
-        print(beeName)
+    if not next(breedingChain) or not util.confirmBreedingPlan(breedingChain, robotAddress, flags["mutatron"]) then
+        return
     end
+    print("正在扫描计划所需的库存蜜蜂……")
+    beeCount = util.listBeesInStorage(sideConfig)
+    replenishStock()
 
     while breedingChain[targetBee] ~= nil do
         local bredBee = false

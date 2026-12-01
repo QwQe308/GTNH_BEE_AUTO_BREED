@@ -247,7 +247,7 @@ function utility.resolveConflict(beeName, parentPairs, child)
     return parentPairs[choice]
 end
 
-function utility.listBeesInStorage(sideConfig, useIndex)
+function utility.listBeesInStorage(sideConfig, useIndex, readOnly)
     local size = transposer.getInventorySize(sideConfig.storage)
     local bees = {}
     local slots = useIndex and readStorage(sideConfig.storage, size)
@@ -261,7 +261,7 @@ function utility.listBeesInStorage(sideConfig, useIndex)
             bee = transposer.getStackInSlot(sideConfig.storage, i)
         end
         if bee then
-            if bee.individual ~= nil and bee.individual.active == nil then
+            if not readOnly and bee.individual ~= nil and bee.individual.active == nil then
                 scanned = true
                 print(string.format("在第%d个栏位的蜜蜂还没有扫描，正在送去扫描", i))
                 safeTransfer(sideConfig.storage, sideConfig.scanner, 64, i, "storage", "scanner")
@@ -950,14 +950,14 @@ local function requestRobot(address, command, ...)
     local deadline = computer.uptime() + (command == "prepare" and 120 or 5)
     local remaining = deadline - computer.uptime()
     while remaining > 0 do
-        local signal, receiver, sender, port, _, reply, replyId, success, extra, placed, reason =
+        local signal, receiver, sender, port, _, reply, replyId, success, extra, placed, reason, status =
             event.pull(remaining, "modem_message")
         if not signal then
             break
         end
         if receiver == modem.address and port == config.port and (not address or address == sender)
             and reply == command and replyId == id and type(success) == "boolean" then
-            return success, sender, extra, placed, reason
+            return success, sender, extra, placed, reason, status
         end
         remaining = deadline - computer.uptime()
     end
@@ -968,8 +968,116 @@ local robotCanPrepare = {}
 function utility.findRobot()
     local found, address, capability = requestRobot(nil, "check")
     if found then
-        robotCanPrepare[address] = capability == "prepare"
+        robotCanPrepare[address] = capability
         return address
+    end
+end
+
+local function foundationFor(requirements)
+    local foundation, condition
+    for _, requirement in ipairs(requirements) do
+        local block = requirement:match("^Requires (.+) as a foundation%.?$")
+        if block then
+            if foundation and foundation ~= block then
+                return nil, nil, true
+            end
+            foundation, condition = block, requirement
+        end
+    end
+    return foundation, condition, false
+end
+
+local function markCovered(handled, conditions)
+    if type(conditions) == "string" then
+        for condition in conditions:gmatch("[^\n]+") do
+            handled[condition] = true
+        end
+    end
+end
+
+function utility.confirmBreedingPlan(chain, robotAddress, useMutatron)
+    local names = {}
+    for name in pairs(chain) do names[#names + 1] = name end
+    table.sort(names)
+    print("计划育种列表：")
+    for _, name in ipairs(names) do
+        local step = chain[name]
+        local requirements = step.specialConditions or {}
+        print(string.format("%s（%s + %s）", name, step.allele1.name, step.allele2.name))
+        if useMutatron and utility.isBeeSpeciesBlacklistedInMutatron(name) then
+            print("  该步骤需要人工育种。请在收到亲本后自行突变，再把目标纯种公主蜂和雄蜂放回输出箱。")
+            for _, requirement in ipairs(requirements) do print("  " .. requirement) end
+        elseif not useMutatron and #requirements > 0 then
+            local foundation, foundationCondition, multipleFoundations = foundationFor(requirements)
+            local handled = {}
+            if robotAddress and robotCanPrepare[robotAddress] == "inspect" and not multipleFoundations then
+                local inspected, _, covered, status, reason =
+                    requestRobot(robotAddress, "inspect", name, foundation or "", table.unpack(requirements))
+                if inspected then
+                    markCovered(handled, covered)
+                    if covered and covered ~= "" then
+                        print("  有匹配的群系药水绑定，执行时检查成品和配方。")
+                    end
+                    if foundation and (status == "ready" or status == "missing") then
+                        handled[foundationCondition] = true
+                    end
+                    if reason and reason ~= "" then print("  " .. reason) end
+                    if status == "missing" then
+                        print("  到达这一步时若仍缺货，程序会等待 AE 补货。")
+                    end
+                else
+                    print("  未能查询机器人库存和群系绑定。")
+                end
+            elseif robotAddress and foundation and not multipleFoundations then
+                print("  当前机器人版本无法预查基底库存，请确认背包中已备货。")
+            end
+            local manual = false
+            for _, requirement in ipairs(requirements) do
+                if not handled[requirement] then
+                    print("  需人工确认或满足：" .. requirement)
+                    manual = true
+                end
+            end
+            if manual then
+                print("  到达步骤时仍无法自动满足条件，程序会交付亲本，等待目标纯种公主蜂和雄蜂返回。")
+            end
+        end
+    end
+    print("输入 ok 确认开始杂交，输入 cancel 取消。")
+    while true do
+        local answer = io.read()
+        if answer == "ok" then return true end
+        if not answer or answer == "cancel" then return false end
+        print("请输入 ok 或 cancel。")
+    end
+end
+
+local function prepareBreedingStep(robotAddress, beeName, foundation, requirements)
+    local warned = false
+    local connectionWarning = false
+    while true do
+        local success, _, covered, placed, reason, status =
+            requestRobot(robotAddress, "prepare", beeName, foundation or "", table.unpack(requirements))
+        if status ~= "missing" or not foundation then
+            return success, covered, placed, reason
+        end
+        if not warned then
+            print("暂停 " .. beeName .. " 的杂交。请手动制造并将基底放入 AE：" .. foundation)
+            warned = true
+        end
+        repeat
+            os.sleep(5)
+            local inspected
+            inspected, _, covered, status, reason =
+                requestRobot(robotAddress, "inspect", beeName, foundation, table.unpack(requirements))
+            if not inspected and not connectionWarning then
+                print("暂时无法查询机器人，程序将继续等待连接恢复。")
+                connectionWarning = true
+            end
+        until inspected and status ~= "missing"
+        if status ~= "ready" then
+            return false, "", false, reason
+        end
     end
 end
 
@@ -1082,28 +1190,20 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
     else
         print("使用蜂箱组时无法确定实际突变概率，可能产生其他品种。")
     end
-    local requirements = breedData.specialConditions
+    local requirements = breedData.specialConditions or {}
     if next(requirements) ~= nil then
         print("该目标种群的突变有如下特殊要求：")
-        local foundation, foundationCondition
-        local multipleFoundations = false
-        for _, req in pairs(requirements) do
-            local block = req:match("^Requires (.+) as a foundation%.?$")
-            if block then
-                print("突变条件：蜂箱下方需要放置 " .. block .. " 作为基底。")
-                multipleFoundations = multipleFoundations or (foundation ~= nil and foundation ~= block)
-                foundation, foundationCondition = block, req
-            else
-                print("突变条件：" .. req)
-            end
+        local foundation, foundationCondition, multipleFoundations = foundationFor(requirements)
+        for _, requirement in ipairs(requirements) do
+            print("突变条件：" .. requirement)
         end
         local handled = {}
         local preparationFailed = false
         if robotAddress and not multipleFoundations then
             if robotCanPrepare[robotAddress] then
                 print("正在等待机器人准备突变条件……")
-                local success, _, brewCondition, placed, reason =
-                    requestRobot(robotAddress, "prepare", beeName, foundation or "", table.unpack(requirements))
+                local success, brewCondition, placed, reason =
+                    prepareBreedingStep(robotAddress, beeName, foundation, requirements)
                 if success == nil then
                     print("机器人准备超时。请检查机器人位置，并在其他装置完成人工育种。")
                     return handOffBreeding(beeName, sideConfig, basePrincessSlot, baseDroneSlot)
@@ -1117,9 +1217,7 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
                 end
                 if type(brewCondition) == "string" and brewCondition ~= "" then
                     print("机器人已投掷季节变迁之酿。")
-                    for condition in brewCondition:gmatch("[^\n]+") do
-                        handled[condition] = true
-                    end
+                    markCovered(handled, brewCondition)
                 end
             elseif foundation then
                 print("正在让机器人放置：" .. foundation)
