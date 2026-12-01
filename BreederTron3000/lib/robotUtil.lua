@@ -18,7 +18,8 @@ local profiles = {
     {name = "丛林边缘 Jungle Edge", aliases = {"jungle edge"}, tags = {"jungle", "forest"}, temperature = "warm"},
     {name = "魔法森林 Magical Forest", aliases = {"magical forest"}, tags = {"magical"}},
     {name = "冰山 Ice Mountains", aliases = {"ice mountains"}, tags = {"mountain", "snowy", "cold"}, temperature = "icy"},
-    {name = "温暖且潮湿的群系（请先在蜂箱确认是 Warm / Damp）", aliases = {}, tags = {}, temperature = "warm", humidity = "damp"},
+    {name = "丛林丘陵 JungleHills（温暖、潮湿）", key = "jungleHills", aliases = {"junglehills", "jungle hills"},
+        tags = {"jungle", "hills", "hot", "wet", "dense"}, temperature = "warm", humidity = "damp"},
 }
 local bindingsPath = "/home/robotBiomes.lua"
 local bindings
@@ -54,7 +55,8 @@ function robotUtil.configure()
                     if ok and sample and sample.name == "witchery:brewbottle" then
                         print("样本：" .. tostring(sample.label) .. "。确认它是该群系的喷溅药水？输入 y 确认。")
                         if io.read() == "y" then
-                            configured.slots[index] = {slot = slot, label = sample.label, hash = database.computeHash(slot)}
+                            configured.slots[index] = {slot = slot, label = sample.label,
+                                hash = database.computeHash(slot), profile = profile.key}
                             break
                         end
                     else
@@ -119,7 +121,7 @@ local function chooseBrew(conditions)
     if #matches == 0 then return end
     for index, profile in ipairs(profiles) do
         local brew = bindings.slots[index]
-        if brew then
+        if brew and brew.profile == profile.key then
             local fits = true
             for _, match in ipairs(matches) do
                 local property = profile[match[1]]

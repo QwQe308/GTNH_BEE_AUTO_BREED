@@ -634,10 +634,11 @@ local function testRobotPreparation()
     component.database, component.upgrade_me = database, me
     database.computeHash = function(slot) return tostring(slot) end
     brew.name = "witchery:brewbottle"
-    local answers = {"y", "2", "y", "", "", "", ""}
+    local answers = {"y", "2", "y", "", "", "", "2", "y"}
     local saved
     modules.serialization = {serialize = function(value)
         assert(value.useME and value.slots[1].slot == 2 and value.slots[1].hash == "2")
+        assert(value.slots[5].profile == "jungleHills")
         return "{}"
     end}
     env.io = {read = function() return table.remove(answers, 1) end,
@@ -652,6 +653,10 @@ local function testRobotPreparation()
     assert(#operations == 0)
     ok, condition = util.prepare("unknown", nil, "Occurs within a Plains biome.", "Requires temperature between Hot and Hellish.")
     assert(ok and condition == "Occurs within a Plains biome.\nRequires temperature between Hot and Hellish.")
+    assert(table.concat(operations, ",") == "forward,throw,back")
+    operations = {}
+    ok, condition = util.prepare("unknown", nil, "Requires Warm temperature.", "Requires Damp humidity.")
+    assert(ok and condition == "Requires Warm temperature.\nRequires Damp humidity.")
     assert(table.concat(operations, ",") == "forward,throw,back")
 end
 
