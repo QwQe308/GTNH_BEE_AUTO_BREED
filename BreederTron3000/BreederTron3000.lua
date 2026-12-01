@@ -294,6 +294,7 @@ if programMode == "breed" then
             os.exit()
         end
     end
+    util.returnRobotSupplies(robotAddress)
 elseif imprintMode then
     local templateSpecies,_ = util.getItemName(templateDrone)
     local function imprintAndPopulate(name)

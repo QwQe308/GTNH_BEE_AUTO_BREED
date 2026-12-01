@@ -217,17 +217,23 @@ local function testBreeding()
     assert(util.findRobot() == "robot")
     local requestRobot = upvalue(util.findRobot, "requestRobot")
     assert(not requestRobot("robot", "place", "Block (A)-2"))
+    util.returnRobotSupplies("robot") -- An older robot must not receive the new command.
 
     modem.broadcast = function(port, command, id)
-        messages = {{"modem_message", "computer", "robot", 3001, 0, command, id, true, "inspect"}}
+        messages = {{"modem_message", "computer", "robot", 3001, 0, command, id, true, "inspect", true}}
     end
     local routeCondition = "Requires Stone as a foundation."
     local route = {allele1 = {name = "A"}, allele2 = {name = "B"}, specialConditions = {routeCondition, "Requires the Moon."}}
     local calls, notices = {}, {}
-    local prepared = 0
+    local prepared, returnRequests = 0, 0
     modem.send = function(address, port, command, id, name, blockName, condition)
-        assert(address == "robot" and port == 3000 and name == "target" and blockName == "Stone")
-        assert(condition == routeCondition)
+        assert(address == "robot" and port == 3000)
+        if command == "returnSupplies" then
+            returnRequests = returnRequests + 1
+            messages = {{"modem_message", "computer", "robot", 3001, 0, command, id, false, "", false, "AE 未接收物品。"}}
+            return
+        end
+        assert(name == "target" and blockName == "Stone" and condition == routeCondition)
         calls[#calls + 1] = command
         if command == "inspect" then
             messages = {{"modem_message", "computer", "robot", 3001, 0, command, id, true, "",
@@ -249,6 +255,8 @@ local function testBreeding()
     assert(table.concat(calls, ",") == "inspect")
     assert(table.concat(notices, "\n"):find("请手动制造基底并放入 AE：Stone", 1, true))
     assert(table.concat(notices, "\n"):find("Requires the Moon.", 1, true))
+    util.returnRobotSupplies("robot")
+    assert(returnRequests == 1 and table.concat(notices, "\n"):find("AE 未接收物品。", 1, true))
     t, sleepAction = 0, nil
     env.print = originalPrint
 
@@ -619,6 +627,7 @@ end
 local function testRobotPreparation()
     local now, selected, tool, jobRequested = 0, 1, "vajra", false
     local canRestore = true
+    local deployed, canSend, consumeBrew = nil, true, true
     local cargo, operations = {}, {}
     local front, home, canReturn, action = true, true, true, "item_used"
     local block = {name = "minecraft:stone", damage = 1, label = "Stone", size = 4, hasTag = false}
@@ -647,6 +656,13 @@ local function testRobotPreparation()
             assert(address == database.address and count == 1 and not cargo[selected])
             if entry == 2 and not jobRequested then return 0 end
             cargo[selected] = database.get(entry)
+            return 1
+        end,
+        sendItems = function(count)
+            assert(count == 1 and (cargo[selected] == block or cargo[selected] == brew))
+            if not canSend then return 0 end
+            actionLog(cargo[selected] == block and "return block" or "return brew")
+            cargo[selected] = nil
             return 1
         end,
         getCraftables = function(filter)
@@ -681,11 +697,21 @@ local function testRobotPreparation()
         count = function(slot) return cargo[slot] and 1 or 0 end,
         select = function(slot) selected = slot end,
         detect = function() return front end,
-        swing = function() assert(tool == "vajra"); front = false; actionLog("break"); return true end,
+        swing = function()
+            assert(tool == "vajra")
+            if deployed then
+                assert(not cargo[selected])
+                cargo[selected], deployed = deployed, nil
+            end
+            front = false
+            actionLog("break")
+            return true
+        end,
         forward = function() assert(home and not front); home = false; actionLog("forward"); return true end,
         useDown = function()
             assert(not home and tool == brew)
-            tool, selected = nil, 4
+            if consumeBrew then tool = nil end
+            selected = 4
             actionLog("throw")
             return true, action
         end,
@@ -697,6 +723,7 @@ local function testRobotPreparation()
         place = function()
             assert(home and cargo[selected] == block)
             actionLog("place")
+            deployed, cargo[selected], front = cargo[selected], nil, true
             return true
         end,
     }
@@ -719,11 +746,25 @@ local function testRobotPreparation()
     assert(table.concat(operations, ",") == "break,forward,throw,back,place" and home and tool == "vajra")
 
     operations = {}
-    action = "block_activated"
+    assert(util.prepare("other", "Stone") and #operations == 0 and deployed == block)
+    canSend = false
+    assert(not util.returnSupplies())
+    assert(table.concat(operations, ",") == "break" and not front and cargo[1] == block)
+    canSend = true
+    assert(util.returnSupplies() and util.returnSupplies())
+    assert(table.concat(operations, ",") == "break,return block" and cargo[1] == nil)
+
+    operations, action, consumeBrew = {}, "block_activated", false
+    local playerItem = {name = "minecraft:stick", label = "Stick"}
+    cargo[4] = playerItem
     assert(not util.prepare("target", "Stone"))
     assert(table.concat(operations, ",") == "forward,throw,back" and home and tool == "vajra")
+    assert(util.returnSupplies() and cargo[4] == playerItem and not cargo[1] and not cargo[2])
+    assert(#operations == 5)
+    assert(operations[4]:match("^return ") and operations[5]:match("^return ") and operations[4] ~= operations[5])
+    cargo[4] = nil
 
-    operations, action, canReturn = {}, "item_used", false
+    operations, action, canReturn, consumeBrew = {}, "item_used", false, true
     assert(not util.prepare("target", "Stone"))
     assert(table.concat(operations, ",") == "forward,throw,back")
     assert(not util.prepare("target", "Stone") and #operations == 3)
@@ -737,8 +778,9 @@ local function testRobotPreparation()
     cargo = {}
     assert(util.prepare("other", "Stone"))
     assert(table.concat(operations, ",") == "break,place")
+    assert(util.returnSupplies())
 
-    operations, front, cargo = {}, true, {}
+    operations, front, cargo, deployed = {}, true, {}, nil
     local listItems = me.getItemsInNetwork
     me.getItemsInNetwork = function() return {} end
     local craftQuery = me.getCraftables
@@ -762,6 +804,7 @@ local function testRobotPreparation()
     settings.useME = false
     assert(util.prepare("target", "Stone"))
     assert(table.concat(operations, ",") == "break,place")
+    assert(util.returnSupplies() and deployed == block)
 
     component.database, component.upgrade_me = database, me
     database.computeHash = function(slot) return tostring(slot) end
@@ -786,7 +829,7 @@ local function testRobotPreparation()
             assert(path == "/home/robotBiomes.lua")
             return {write = function(_, content) saved = content; return true end, close = function() end}
         end}
-    canReturn, home, front, cargo, operations = true, true, false, {brew}, {}
+    canReturn, home, front, cargo, operations, deployed = true, true, false, {brew}, {}, nil
     util.configure()
     assert(saved and #answers == 0)
     assert(cargo[1] == brew and databaseSlots[1] == block and databaseSlots[2] == brew)

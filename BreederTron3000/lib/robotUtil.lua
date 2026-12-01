@@ -247,10 +247,12 @@ end
 local atHome = true
 local toolSlotReady = true
 local craftTimeout = 90
+local borrowed = {}
+local placedFoundation
 
 function robotUtil.check()
     print("正在回报状态。")
-    return true, "inspect"
+    return true, "inspect", true
 end
 
 local function selectBlock(block)
@@ -320,6 +322,90 @@ local function getME()
     return nil, "AE 取货需要已连接的 ME 升级。"
 end
 
+local function sameItem(item, expected)
+    return type(item) == "table" and expected and item.name == expected.name and item.damage == expected.damage
+        and item.label == expected.label and item.hasTag == expected.hasTag and item.tag == expected.tag
+end
+
+local function reduceBorrowed(slot, amount)
+    local loan = borrowed[slot]
+    loan.count = loan.count - amount
+    if loan.count <= 0 then borrowed[slot] = nil end
+end
+
+local function returnSlot(me, slot)
+    local loan = borrowed[slot]
+    if not sameItem(invControl.getStackInInternalSlot(slot), loan.item) or robot.count(slot) < loan.count then
+        return false
+    end
+    robot.select(slot)
+    local sent = me.sendItems(loan.count)
+    if type(sent) == "number" and sent > 0 then reduceBorrowed(slot, sent) end
+    return not borrowed[slot]
+end
+
+local function recoverFoundation()
+    local expected = placedFoundation
+    if not robot.detect() then
+        placedFoundation = nil
+        return true, nil, "前方的 AE 基底已不在原位，请检查基底去向。"
+    end
+    local empty = emptySlot()
+    if not empty then
+        return false, nil, "机器人背包没有空槽回收基底。"
+    end
+    local before = {}
+    for slot = 1, robot.inventorySize() do
+        if sameItem(invControl.getStackInInternalSlot(slot), expected) then
+            before[slot] = robot.count(slot)
+        end
+    end
+    robot.select(empty)
+    local broken, reason = robot.swing()
+    if not broken or robot.detect() then
+        return false, nil, "无法回收前方的 AE 基底：" .. tostring(reason)
+    end
+    placedFoundation = nil
+    for slot = 1, robot.inventorySize() do
+        local loan = borrowed[slot]
+        if (not loan or sameItem(loan.item, expected)) and robot.count(slot) > (before[slot] or 0)
+            and sameItem(invControl.getStackInInternalSlot(slot), expected) then
+            if loan then
+                loan.count = loan.count + 1
+            else
+                borrowed[slot] = {item = expected, count = 1}
+            end
+            return true, slot
+        end
+    end
+    return true, nil, "已移除基底，但未拾取到原物品。请检查金刚杵的掉落模式及地面掉落物。"
+end
+
+function robotUtil.returnSupplies()
+    if not placedFoundation and not next(borrowed) then return true end
+    if not atHome or not toolSlotReady then
+        return false, "机器人未复位或挖掘工具尚未恢复，请手动回收 AE 物品。"
+    end
+    local me = getME()
+    if not me or not me.sendItems then
+        return false, "无法归还 AE 物品，请检查 ME 升级及子网连接。"
+    end
+    local complete = true
+    for slot in pairs(borrowed) do
+        if not returnSlot(me, slot) then complete = false end
+    end
+    if placedFoundation then
+        local recovered, slot, reason = recoverFoundation()
+        if not recovered or reason then return false, reason end
+        if not returnSlot(me, slot) then complete = false end
+    end
+    if not complete then
+        return false, "部分物品未能归还 AE，请检查子网存储空间和机器人背包。"
+    end
+    print("已将基底和未使用的物品归还 AE。")
+    return true
+end
+
 local function findMEBlock(me, label)
     local item
     for _, candidate in ipairs(me.getItemsInNetwork({label = label})) do
@@ -352,6 +438,7 @@ local function takeBlockFromME(label)
     end
     robot.select(slot)
     if me.requestItems({name = item.name, damage = item.damage, size = 1}) == 1 then
+        borrowed[slot] = {item = invControl.getStackInInternalSlot(slot) or item, count = 1}
         return slot
     end
     return nil, "AE 库存已变化，未能取到基底：" .. label, "missing"
@@ -373,13 +460,22 @@ local function takeBrewFromME(entry, expectedLabel, deadline, expectedHash)
     if not sample or sample.label ~= expectedLabel or (expectedHash and database.computeHash(entry) ~= expectedHash) then
         return nil, "数据库槽中的物品与配置不符。"
     end
+    for slot, loan in pairs(borrowed) do
+        if loan.brewEntry == entry and sameItem(invControl.getStackInInternalSlot(slot), sample) then
+            return slot
+        end
+    end
     local slot = emptySlot()
     if not slot then
         return nil, "机器人背包没有空槽。"
     end
     robot.select(slot)
     local function requestItem()
-        return me.requestItems(database.address, entry, 1)
+        local moved = me.requestItems(database.address, entry, 1)
+        if moved == 1 then
+            borrowed[slot] = {item = sample, count = 1, brewEntry = entry}
+        end
+        return moved
     end
     if requestItem() == 1 then
         return slot
@@ -475,7 +571,7 @@ function robotUtil.inspect(beeName, block, ...)
     if not block then
         return true, coverage or "", "ready"
     end
-    if selectBlock(block) then
+    if selectBlock(block) or (placedFoundation and placedFoundation.label == block and robot.detect()) then
         return true, coverage or "", "ready"
     end
     if not me then
@@ -508,7 +604,9 @@ function robotUtil.prepare(beeName, block, ...)
 
     local deadline = computer.uptime() + craftTimeout
     local blockSlot, brewSlot, reason, blockStatus
-    if block then
+    local reuseFoundation = block and placedFoundation and placedFoundation.label == block and robot.detect()
+    if reuseFoundation and not brew then return true, nil, true end
+    if block and not reuseFoundation then
         blockSlot = selectBlock(block)
         if not blockSlot and useME then
             blockSlot, reason, blockStatus = takeBlockFromME(block)
@@ -525,7 +623,22 @@ function robotUtil.prepare(beeName, block, ...)
     end
 
     -- Leave the existing foundation in place until both consumables are available.
-    if robot.detect() then
+    if placedFoundation then
+        local recovered, slot, recoveryReason = recoverFoundation()
+        if not recovered then return false, nil, false, recoveryReason end
+        if reuseFoundation then
+            if not slot then return false, nil, false, recoveryReason end
+            blockSlot = slot
+        else
+            if recoveryReason then print(recoveryReason) end
+            if slot then
+                local me = getME()
+                if not me or not me.sendItems or not returnSlot(me, slot) then
+                    print("上一步的基底暂留机器人背包，将在育种结束后尝试归还。")
+                end
+            end
+        end
+    elseif robot.detect() then
         local broken, breakReason = robot.swing()
         if not broken or robot.detect() then
             return false, nil, false, "无法移除前方方块：" .. tostring(breakReason)
@@ -535,6 +648,9 @@ function robotUtil.prepare(beeName, block, ...)
     if brewSlot then
         local thrown
         thrown, reason = throwBrew(brewSlot)
+        if toolSlotReady and not sameItem(invControl.getStackInInternalSlot(brewSlot), borrowed[brewSlot].item) then
+            reduceBorrowed(brewSlot, 1)
+        end
         if not thrown then
             return false, nil, false, reason
         end
@@ -542,9 +658,15 @@ function robotUtil.prepare(beeName, block, ...)
         handledCondition = brewCondition or brew.condition
     end
     if blockSlot then
+        local loan = borrowed[blockSlot]
+        local borrowedBlock = loan and sameItem(invControl.getStackInInternalSlot(blockSlot), loan.item)
         robot.select(blockSlot)
         if not robot.place() then
             return false, handledCondition, false, "无法放置基底：" .. block
+        end
+        if borrowedBlock then
+            placedFoundation = loan.item
+            reduceBorrowed(blockSlot, 1)
         end
     end
     return true, handledCondition, blockSlot ~= nil

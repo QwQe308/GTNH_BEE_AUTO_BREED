@@ -952,7 +952,7 @@ local function requestRobot(address, command, ...)
     else
         modem.broadcast(config.robotPort, command, id)
     end
-    local deadline = computer.uptime() + (command == "prepare" and 120 or 5)
+    local deadline = computer.uptime() + (command == "prepare" and 120 or command == "returnSupplies" and 30 or 5)
     local remaining = deadline - computer.uptime()
     while remaining > 0 do
         local signal, receiver, sender, port, _, reply, replyId, success, extra, placed, reason, status =
@@ -970,11 +970,21 @@ local function requestRobot(address, command, ...)
 end
 
 local robotCanPrepare = {}
+local robotCanReturnSupplies = {}
 function utility.findRobot()
-    local found, address, capability = requestRobot(nil, "check")
+    local found, address, capability, canReturnSupplies = requestRobot(nil, "check")
     if found then
         robotCanPrepare[address] = capability
+        robotCanReturnSupplies[address] = canReturnSupplies
         return address
+    end
+end
+
+function utility.returnRobotSupplies(address)
+    if not address or not robotCanReturnSupplies[address] then return end
+    local returned, _, _, _, reason = requestRobot(address, "returnSupplies")
+    if not returned then
+        print("机器人未完成 AE 物品回收：" .. (reason and reason ~= "" and reason or "请检查机器人连接。"))
     end
 end
 
