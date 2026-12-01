@@ -19,13 +19,27 @@ modem.open(robotUtil.port)
 print("已打开端口 " .. robotUtil.port)
 while true do
     print("正在等待消息……")
-    local _, receiver, sender, port, _, command, id, argument = event.pull("modem_message")
+    local _, receiver, sender, port, _, command, id, argument, block = event.pull("modem_message")
     if receiver == modem.address and port == robotUtil.port and type(id) == "string" then
         if command == "check" then
             modem.send(sender, robotUtil.computerPort, command, id, robotUtil.check())
         elseif command == "place" and type(argument) == "string" and argument ~= "" then
             print(string.format("正在执行指令 %s，参数为 %s。", command, argument))
-            modem.send(sender, robotUtil.computerPort, command, id, robotUtil.place(argument))
+            local ok, placed = pcall(robotUtil.place, argument)
+            if not ok then
+                print("放置失败：" .. tostring(placed))
+            end
+            modem.send(sender, robotUtil.computerPort, command, id, ok and placed)
+        elseif command == "prepare" and type(argument) == "string" and argument ~= "" and type(block) == "string" then
+            local ok, success, condition, placed, reason = pcall(robotUtil.prepare, argument, block ~= "" and block or nil)
+            if not ok then
+                reason = tostring(success)
+                success = false
+            end
+            if reason then
+                print(reason)
+            end
+            modem.send(sender, robotUtil.computerPort, command, id, success, condition or "", placed == true, reason or "")
         end
     end
 end

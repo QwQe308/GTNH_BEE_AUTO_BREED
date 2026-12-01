@@ -940,34 +940,38 @@ end
 
 
 local robotRequestId = 0
-local function requestRobot(address, command, argument)
+local function requestRobot(address, command, ...)
     robotRequestId = robotRequestId + 1
     local id = tostring(computer.uptime()) .. "/" .. robotRequestId
     if address then
-        modem.send(address, config.robotPort, command, id, argument)
+        modem.send(address, config.robotPort, command, id, ...)
     else
         modem.broadcast(config.robotPort, command, id)
     end
-    local deadline = computer.uptime() + 5
+    local deadline = computer.uptime() + (command == "prepare" and 120 or 5)
     local remaining = deadline - computer.uptime()
     while remaining > 0 do
-        local signal, receiver, sender, port, _, reply, replyId, success =
+        local signal, receiver, sender, port, _, reply, replyId, success, extra, placed, reason =
             event.pull(remaining, "modem_message")
         if not signal then
             break
         end
         if receiver == modem.address and port == config.port and (not address or address == sender)
             and reply == command and replyId == id and type(success) == "boolean" then
-            return success, sender
+            return success, sender, extra, placed, reason
         end
         remaining = deadline - computer.uptime()
     end
-    return false
+    return nil
 end
 
+local robotCanPrepare = {}
 function utility.findRobot()
-    local found, address = requestRobot(nil, "check")
-    return found and address or nil
+    local found, address, capability = requestRobot(nil, "check")
+    if found then
+        robotCanPrepare[address] = capability == "prepare"
+        return address
+    end
 end
 
 function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig, restarts)
@@ -1001,37 +1005,70 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
         print("使用蜂箱组时无法确定实际突变概率，可能产生其他品种。")
     end
     local requirements = breedData.specialConditions
-    local botPlaced = false
     if next(requirements) ~= nil then
         print("该目标种群的突变有如下特殊要求：")
+        local foundation, foundationCondition
+        local multipleFoundations = false
         for _, req in pairs(requirements) do
-            local foundationBlock = req:match("^Requires (.+) as a foundation%.?$")
-            if foundationBlock then
-                print("突变条件：蜂箱下方需要放置 " .. foundationBlock .. " 作为基底。")
+            local block = req:match("^Requires (.+) as a foundation%.?$")
+            if block then
+                print("突变条件：蜂箱下方需要放置 " .. block .. " 作为基底。")
+                multipleFoundations = multipleFoundations or (foundation ~= nil and foundation ~= block)
+                foundation, foundationCondition = block, req
             else
                 print("突变条件：" .. req)
             end
-            if robotAddress and foundationBlock then
-                print("正在让机器人放置：" .. foundationBlock)
-                if requestRobot(robotAddress, "place", foundationBlock) then
-                    print("机器人已放置：" .. foundationBlock)
-                    botPlaced = true
+        end
+        local handled = {}
+        local preparationFailed = false
+        if robotAddress and not multipleFoundations then
+            if robotCanPrepare[robotAddress] then
+                print("正在等待机器人准备突变条件……")
+                local success, _, brewCondition, placed, reason =
+                    requestRobot(robotAddress, "prepare", beeName, foundation or "")
+                if success == nil then
+                    print("机器人准备超时，无法确认机器人位置和突变条件。请检查装置后重新运行。")
+                    return false
+                end
+                if not success then
+                    print("机器人未能完成准备：" .. tostring(reason or "请检查机器人。"))
+                    preparationFailed = true
+                elseif placed and foundationCondition then
+                    print("机器人已放置：" .. foundation)
+                    handled[foundationCondition] = true
+                end
+                if type(brewCondition) == "string" and brewCondition ~= "" then
+                    print("机器人已投掷季节变迁之酿。")
+                    handled[brewCondition] = true
+                end
+            elseif foundation then
+                print("正在让机器人放置：" .. foundation)
+                if requestRobot(robotAddress, "place", foundation) then
+                    print("机器人已放置：" .. foundation)
+                    handled[foundationCondition] = true
                 else
-                    print("机器人无法放置 " .. foundationBlock .. "，请手动放置。")
+                    print("机器人无法放置 " .. foundation .. "，请手动放置。")
+                    preparationFailed = true
                 end
             end
         end
-        if #requirements == 1 and botPlaced then
+        local allHandled = true
+        for _, req in pairs(requirements) do
+            if not handled[req] then
+                allHandled = false
+                break
+            end
+        end
+        if allHandled and not preparationFailed then
             print("机器人已处理全部突变条件，继续育种。")
         else
-            --询问用户是否满足条件
             local sorted = {}
             for _, requirement in pairs(requirements) do
                 sorted[#sorted + 1] = requirement
             end
             table.sort(sorted)
             local requirementKey = table.concat(sorted, "\n")
-            if lastRequirements ~= requirementKey then
+            if preparationFailed or lastRequirements ~= requirementKey then
                 print("请输入ok以代表你已经确认其满足上述条件，或者输入skip跳过本次育种（然后你自己去其它地方完成该育种）")
                 local ans = io.read()
                 while ans and ans ~= "ok" and ans ~= "skip" do
