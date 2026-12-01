@@ -433,11 +433,10 @@ local function countMaxToleranceAlleles(bee, gene)
 end
 
 local function getMissingTolerance(princess, drone)
-    -- A pure offspring needs a BOTH_5 allele from each parent for each trait.
-    local temperature = countMaxToleranceAlleles(princess, "temperatureTolerance") == 0
-        or countMaxToleranceAlleles(drone, "temperatureTolerance") == 0
-    local humidity = countMaxToleranceAlleles(princess, "humidityTolerance") == 0
-        or countMaxToleranceAlleles(drone, "humidityTolerance") == 0
+    local temperature = countMaxToleranceAlleles(princess, "temperatureTolerance")
+        + countMaxToleranceAlleles(drone, "temperatureTolerance") < 2
+    local humidity = countMaxToleranceAlleles(princess, "humidityTolerance")
+        + countMaxToleranceAlleles(drone, "humidityTolerance") < 2
     if temperature or humidity then
         return {temperatureTolerance = temperature, humidityTolerance = humidity}
     end
@@ -1751,7 +1750,6 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
         end
         assert(bestDroneSlot, "未找到可配对的雄蜂。")
 
-        missingTolerance = stabiliseTolerance and getMissingTolerance(princess, bestDrone)
         pairHasMaxTolerance = stabiliseTolerance and countMaxTolerance(princess) == 4 and countMaxTolerance(bestDrone) == 4
         local stillStabilising = stabilisingTolerance and (not pairHasMaxTolerance or princessPureness + bestDronePureness < 4)
         if stabiliseTolerance and (not pairHasMaxTolerance or stillStabilising) then
@@ -1770,7 +1768,6 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
             end
         end
         if stillStabilising then
-            print("正在选配同种后代，继续固定温湿度耐受性。")
             local stockSlot, stockDrone = utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, basePrincess)
             local droneSide, droneSlot, droneContainer, nextDrone = chooseToleranceDrone(
                 sideConfig, princess, bestDrone, bestDroneSlot, beeName, stabiliseTolerance)
@@ -1778,6 +1775,15 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 droneSide, droneSlot, droneContainer, nextDrone = sideConfig.storage, stockSlot, "storage", stockDrone
             end
             missingTolerance = getMissingTolerance(princess, nextDrone)
+            if missingTolerance then
+                local traits = missingTolerance.temperatureTolerance and "温度" or ""
+                if missingTolerance.humidityTolerance then
+                    traits = traits == "" and "湿度" or "温度和湿度"
+                end
+                print(traits .. "耐受性的全 5 基因不足两份，本轮配对后将使用适应性调整器。")
+            else
+                print("正在选配同种后代，继续固定温湿度耐受性。")
+            end
             safeTransfer(droneSide, sideConfig.breeder, 1, droneSlot, droneContainer, "breeder")
             if archiveStorage and droneSide == sideConfig.storage then
                 archiveStorage.slots[droneSlot] = transposer.getStackInSlot(sideConfig.storage, droneSlot)

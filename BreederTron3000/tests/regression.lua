@@ -411,6 +411,33 @@ local function testBreeding()
     assert(not imprinted and matchingCount == 1 and not inventories.storage[8])
     assert(inventories.storage[1] == previousPrincess and inventories.storage[16].size == 1)
 
+    local function toleranceBee(kind, tempCopies, humidCopies)
+        local item = bee(kind, 1)
+        local active, inactive = {}, {}
+        for gene, value in pairs(item.individual.active) do
+            active[gene], inactive[gene] = value, value
+        end
+        active.temperatureTolerance = tempCopies >= 1 and "BOTH_5" or "NONE"
+        inactive.temperatureTolerance = tempCopies == 2 and "BOTH_5" or "NONE"
+        active.humidityTolerance = humidCopies >= 1 and "BOTH_5" or "NONE"
+        inactive.humidityTolerance = humidCopies == 2 and "BOTH_5" or "NONE"
+        item.individual.active, item.individual.inactive = active, inactive
+        return item
+    end
+
+    local missingTolerance = upvalue(util.imprintFromTemplate, "getMissingTolerance")
+    for mother = 0, 2 do
+        for father = 0, 2 do
+            local princess = toleranceBee("Princess", mother, father)
+            local drone = toleranceBee("Drone", father, mother)
+            assert((missingTolerance(princess, drone) == nil) == (mother + father >= 2))
+        end
+    end
+    local missing = missingTolerance(toleranceBee("Princess", 0, 2), toleranceBee("Drone", 1, 0))
+    assert(missing.temperatureTolerance and not missing.humidityTolerance)
+    missing = missingTolerance(toleranceBee("Princess", 1, 0), toleranceBee("Drone", 1, 0))
+    assert(not missing.temperatureTolerance and missing.humidityTolerance)
+
     local waitForMachineOutput = upvalue(util.breedByMutatron, "waitForMachineOutput")
     sleepAction = function()
         if t >= 5 then inventories.output[3] = drone end
