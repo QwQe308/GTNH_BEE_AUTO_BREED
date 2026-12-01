@@ -411,9 +411,9 @@ local function throwBrew(slot)
             return false, "药水无法装入工具槽。"
         end
         equipped = true
-        local used, action = robot.useUp()
+        local used, action = robot.useDown()
         if not used or action ~= "item_used" then
-            return false, "未能向上投掷季节变迁之酿：" .. tostring(action)
+            return false, "未能向下投掷季节变迁之酿：" .. tostring(action)
         end
         return true
     end)

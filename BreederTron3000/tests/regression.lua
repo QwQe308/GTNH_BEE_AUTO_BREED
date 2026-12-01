@@ -683,7 +683,7 @@ local function testRobotPreparation()
         detect = function() return front end,
         swing = function() assert(tool == "vajra"); front = false; actionLog("break"); return true end,
         forward = function() assert(home and not front); home = false; actionLog("forward"); return true end,
-        useUp = function()
+        useDown = function()
             assert(not home and tool == brew)
             tool, selected = nil, 4
             actionLog("throw")
