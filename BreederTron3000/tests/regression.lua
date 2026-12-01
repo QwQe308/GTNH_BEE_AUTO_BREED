@@ -634,11 +634,19 @@ local function testRobotPreparation()
     component.database, component.upgrade_me = database, me
     database.computeHash = function(slot) return tostring(slot) end
     brew.name = "witchery:brewbottle"
-    local answers = {"y", "2", "y", "", "", "", "2", "y"}
+    local answers = {"y"}
+    for index = 1, 14 do
+        if index == 9 or index == 10 or index == 13 then
+            answers[#answers + 1] = "2"
+            answers[#answers + 1] = "y"
+        else
+            answers[#answers + 1] = ""
+        end
+    end
     local saved
     modules.serialization = {serialize = function(value)
-        assert(value.useME and value.slots[1].slot == 2 and value.slots[1].hash == "2")
-        assert(value.slots[5].profile == "jungleHills")
+        assert(value.useME and value.slots.savanna.slot == 2 and value.slots.savanna.hash == "2")
+        assert(value.slots.jungleHills.slot == 2 and value.slots.undergarden.slot == 2)
         return "{}"
     end}
     env.io = {read = function() return table.remove(answers, 1) end,
@@ -658,6 +666,14 @@ local function testRobotPreparation()
     ok, condition = util.prepare("unknown", nil, "Requires Warm temperature.", "Requires Damp humidity.")
     assert(ok and condition == "Requires Warm temperature.\nRequires Damp humidity.")
     assert(table.concat(operations, ",") == "forward,throw,back")
+    operations = {}
+    ok, condition = util.prepare("unknown", nil, "Occurs within a Nether biome.", "Requires Hellish temperature.",
+        "Requires Arid humidity.", "Required Biome Undergarden")
+    assert(ok and condition == "Occurs within a Nether biome.\nRequires Hellish temperature.\nRequires Arid humidity.\nRequired Biome Undergarden")
+    assert(table.concat(operations, ",") == "forward,throw,back")
+    operations = {}
+    assert(util.prepare("unknown", nil, "Requires Hellish temperature.", "Requires Damp humidity."))
+    assert(#operations == 0)
 end
 
 local function testInstaller()

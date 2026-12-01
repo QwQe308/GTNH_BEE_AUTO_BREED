@@ -13,18 +13,55 @@ if filesystem.exists(configPath) then
     assert(type(settings) == "table", "机器人配置必须返回一个表。")
 end
 
+-- Forestry climate categories and Forge biome tags are checked separately.
 local profiles = {
-    {name = "热带草原 Savanna", aliases = {"savanna"}, tags = {"plains", "hot"}, temperature = "hot", humidity = "arid"},
-    {name = "丛林边缘 Jungle Edge", aliases = {"jungle edge"}, tags = {"jungle", "forest"}, temperature = "warm"},
-    {name = "魔法森林 Magical Forest", aliases = {"magical forest"}, tags = {"magical"}},
-    {name = "冰山 Ice Mountains", aliases = {"ice mountains"}, tags = {"mountain", "snowy", "cold"}, temperature = "icy"},
-    {name = "丛林丘陵 JungleHills（温暖、潮湿）", key = "jungleHills", aliases = {"junglehills", "jungle hills"},
-        tags = {"jungle", "hills", "hot", "wet", "dense"}, temperature = "warm", humidity = "damp"},
+    {key = "glacier", name = "冰川 Glacier（冰冷 / 干燥）", aliases = {"glacier"},
+        tags = {"snowy", "hills", "cold", "dead"}, temperature = "icy", humidity = "arid"},
+    {key = "iceMountains", name = "冰山 Ice Mountains（冰冷 / 普通）", aliases = {"ice mountains"},
+        tags = {"mountain", "snowy", "cold"}, temperature = "icy", humidity = "normal", legacySlot = 4},
+    {key = "extremeHills", name = "峭壁 Extreme Hills（寒冷 / 普通）", aliases = {"extreme hills"},
+        tags = {"mountain", "hills"}, temperature = "cold", humidity = "normal"},
+    {key = "thicket", name = "灌木丛 Thicket（普通 / 干燥）", aliases = {"thicket"},
+        tags = {"plains", "forest", "dry", "dead", "dense"}, temperature = "normal", humidity = "arid"},
+    {key = "orchard", name = "果园 Orchard（普通 / 普通）", aliases = {"orchard"},
+        tags = {"forest", "plains", "lush", "sparse"}, temperature = "normal", humidity = "normal"},
+    {key = "mysticGrove", name = "神秘树林 Mystic Grove（普通 / 潮湿）", aliases = {"mystic grove"},
+        tags = {"magical", "forest", "lush", "wet"}, temperature = "normal", humidity = "damp"},
+    {key = "crag", name = "峭壁 Crag（温暖 / 干燥）", aliases = {"crag"},
+        tags = {"wasteland", "mountain", "spooky", "dead", "dry"}, temperature = "warm", humidity = "arid"},
+    {key = "jungleEdge", name = "丛林边缘 JungleEdge（温暖 / 普通）", aliases = {"jungleedge", "jungle edge"},
+        tags = {"hot", "wet", "jungle", "forest"}, temperature = "warm", humidity = "normal", legacySlot = 2},
+    {key = "jungleHills", name = "丛林丘陵 JungleHills（温暖 / 潮湿）", aliases = {"junglehills", "jungle hills"},
+        tags = {"jungle", "hills", "hot", "wet", "dense"}, temperature = "warm", humidity = "damp", legacySlot = 5},
+    {key = "savanna", name = "热带草原 Savanna（炎热 / 干燥）", aliases = {"savanna"},
+        tags = {"plains", "hot", "savanna", "sparse"}, temperature = "hot", humidity = "arid", legacySlot = 1},
+    {key = "lushDesert", name = "繁茂沙漠 Lush Desert（炎热 / 普通）", aliases = {"lush desert"},
+        tags = {"sandy", "savanna", "dry", "lush", "hot"}, temperature = "hot", humidity = "normal"},
+    {key = "bambooForest", name = "竹林 Bamboo Forest（炎热 / 潮湿）", aliases = {"bamboo forest"},
+        tags = {"jungle", "forest", "dense", "lush"}, temperature = "hot", humidity = "damp"},
+    {key = "undergarden", name = "Undergarden（地狱 / 干燥）", aliases = {"undergarden"},
+        tags = {"nether", "jungle", "spooky"}, temperature = "hellish", humidity = "arid"},
+    {key = "magicalForest", name = "魔法森林 Magical Forest（指定群系 ID 192）", aliases = {"magical forest"},
+        tags = {"magical"}, legacySlot = 3},
 }
 local bindingsPath = "/home/robotBiomes.lua"
 local bindings
 if filesystem.exists(bindingsPath) then
     bindings = assert(loadfile(bindingsPath))()
+end
+
+local function boundBrew(profile)
+    if not bindings or not bindings.slots then
+        return
+    end
+    local brew = bindings.slots[profile.key]
+    if brew then
+        return brew
+    end
+    local legacy = profile.legacySlot and bindings.slots[profile.legacySlot]
+    if legacy and (legacy.profile == profile.key or (not legacy.profile and profile.key ~= "jungleHills")) then
+        return legacy
+    end
 end
 
 function robotUtil.configure()
@@ -41,12 +78,23 @@ function robotUtil.configure()
         end
         if component.isAvailable("database") then
             local database = component.database
-            for index, profile in ipairs(profiles) do
-                print("请为 " .. profile.name .. " 提供数据库里的喷溅版季节变迁之酿样本槽号，直接回车跳过。")
+            for _, profile in ipairs(profiles) do
+                local existing = boundBrew(profile)
+                print("请为 " .. profile.name .. " 提供数据库里的喷溅版季节变迁之酿样本槽号。")
+                if existing then
+                    print("直接回车保留原绑定，输入 - 清除。")
+                else
+                    print("直接回车跳过。")
+                end
                 while true do
                     local entry = io.read()
                     if not entry then return end
-                    if entry == "" then break end
+                    if entry == "" then
+                        configured.slots[profile.key] = existing
+                        break
+                    elseif entry == "-" then
+                        break
+                    end
                     local slot = tonumber(entry)
                     local ok, sample = false, nil
                     if slot and slot >= 1 and slot % 1 == 0 then
@@ -55,8 +103,8 @@ function robotUtil.configure()
                     if ok and sample and sample.name == "witchery:brewbottle" then
                         print("样本：" .. tostring(sample.label) .. "。确认它是该群系的喷溅药水？输入 y 确认。")
                         if io.read() == "y" then
-                            configured.slots[index] = {slot = slot, label = sample.label,
-                                hash = database.computeHash(slot), profile = profile.key}
+                            configured.slots[profile.key] = {slot = slot, label = sample.label,
+                                hash = database.computeHash(slot)}
                             break
                         end
                     else
@@ -85,12 +133,17 @@ local function climateCondition(condition)
     local name = text:match("^occurs within an? (.+) biome$") or text:match("^该突变只可能在(.+)生物群系中发生。$")
     if name then
         local tags = {["森林"]="forest", ["平原"]="plains", ["丛林"]="jungle", ["山地"]="mountain",
-            ["寒冷"]="cold", ["炎热"]="hot", ["魔法"]="magical", ["积雪"]="snowy"}
+            ["寒冷"]="cold", ["炎热"]="hot", ["魔法"]="magical", ["积雪"]="snowy", ["地狱"]="nether",
+            ["下界"]="nether", ["丘陵"]="hills", ["山脉"]="mountain", ["阴森"]="spooky"}
         return "tags", tags[name] or name
     end
     name = text:match("^required biome:? (.+)$") or text:match("^requires biome:? (.+)$")
         or text:match("^requires the (.+) biome$")
-    if name then return "aliases", name end
+        or text:match("^所需生物群系[：:%s]*(.+)$")
+        or text:match("^需要的生物群系[：:%s]*(.+)$")
+    if name then
+        return "aliases", name:match("^%s*(.-)%s*$")
+    end
     local low, high = text:match("^requires temperature between (.+) and (.+)$")
     if not low then
         low, high = text:match("^该突变会在温度处于(.+)和(.+)之间时发生。$")
@@ -119,9 +172,9 @@ local function chooseBrew(conditions)
         end
     end
     if #matches == 0 then return end
-    for index, profile in ipairs(profiles) do
-        local brew = bindings.slots[index]
-        if brew and brew.profile == profile.key then
+    for _, profile in ipairs(profiles) do
+        local brew = boundBrew(profile)
+        if brew then
             local fits = true
             for _, match in ipairs(matches) do
                 local property = profile[match[1]]
