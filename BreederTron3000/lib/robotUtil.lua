@@ -64,6 +64,39 @@ local function boundBrew(profile)
     end
 end
 
+local sampleSlot = 1
+
+local function storeBrewSample(database, previous)
+    if previous and invControl.compareToDatabase then
+        local ok, same = pcall(invControl.compareToDatabase, sampleSlot, database.address, previous.slot, true)
+        if ok and same and database.computeHash(previous.slot) == previous.hash then
+            return previous
+        end
+    end
+
+    local slot = 1
+    while true do
+        local readable, entry, reason = pcall(database.get, slot)
+        if not readable or (not entry and reason) then
+            return nil, "数据库没有可用空槽，无法录入样本。"
+        end
+        if not entry then
+            -- storeInternal returns false when the destination was empty.
+            local stored, overwritten = pcall(invControl.storeInternal, sampleSlot, database.address, slot)
+            if not stored then
+                return nil, "无法把背包中的药水保存到数据库：" .. tostring(overwritten)
+            end
+            local sample = database.get(slot)
+            local hash = sample and database.computeHash(slot)
+            if sample and sample.name == "witchery:brewbottle" and type(sample.label) == "string" and hash then
+                return {slot = slot, label = sample.label, hash = hash}
+            end
+            return nil, "数据库未能读取刚录入的药水。"
+        end
+        slot = slot + 1
+    end
+end
+
 function robotUtil.configure()
     print("启用机器人 AE 取货和常用群系药水配置？输入 y 启用，n 关闭，直接回车保留现有设置。")
     local answer = io.read()
@@ -76,11 +109,12 @@ function robotUtil.configure()
             print("未检测到 ME 升级，已保留现有设置。")
             return
         end
-        if component.isAvailable("database") then
+        if component.isAvailable("database") and invControl and invControl.storeInternal then
             local database = component.database
             for _, profile in ipairs(profiles) do
                 local existing = boundBrew(profile)
-                print("请为 " .. profile.name .. " 提供数据库里的喷溅版季节变迁之酿样本槽号。")
+                print("请将 " .. profile.name .. " 的喷溅版季节变迁之酿放入机器人背包第 1 槽。")
+                print("输入 y 录入样本。药水会留在背包，可取回后再换下一瓶。")
                 if existing then
                     print("直接回车保留原绑定，输入 - 清除。")
                 else
@@ -95,25 +129,34 @@ function robotUtil.configure()
                     elseif entry == "-" then
                         break
                     end
-                    local slot = tonumber(entry)
-                    local ok, sample = false, nil
-                    if slot and slot >= 1 and slot % 1 == 0 then
-                        ok, sample = pcall(database.get, slot)
-                    end
-                    if ok and sample and sample.name == "witchery:brewbottle" then
-                        print("样本：" .. tostring(sample.label) .. "。确认它是该群系的喷溅药水？输入 y 确认。")
-                        if io.read() == "y" then
-                            configured.slots[profile.key] = {slot = slot, label = sample.label,
-                                hash = database.computeHash(slot)}
-                            break
+                    if entry == "y" then
+                        local sample = invControl.getStackInInternalSlot(sampleSlot)
+                        if sample and sample.name == "witchery:brewbottle" then
+                            print("样本：" .. tostring(sample.label) .. "。确认它是该群系的喷溅药水？输入 y 确认。")
+                            local confirmed = io.read()
+                            if not confirmed then return end
+                            if confirmed == "y" then
+                                local brew, reason = storeBrewSample(database, existing)
+                                if brew then
+                                    configured.slots[profile.key] = brew
+                                    print("已录入样本，请取回药水。")
+                                    break
+                                end
+                                print(reason)
+                            end
+                        else
+                            print("机器人背包第 1 槽没有 Witchery 药水，请放入样本后重试。")
                         end
                     else
-                        print("该槽号没有 Witchery 药水样本，请重试。")
+                        print("请输入 y 录入，或直接回车。")
                     end
                 end
             end
         else
-            print("未检测到数据库升级，仍可启用 AE 基底取货。")
+            print("录入药水需要数据库升级及支持样本复制的物品栏控制器，仍可启用 AE 基底取货。")
+            for _, profile in ipairs(profiles) do
+                configured.slots[profile.key] = boundBrew(profile)
+            end
         end
     end
     local serialization = require("serialization")

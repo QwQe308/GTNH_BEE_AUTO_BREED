@@ -556,7 +556,11 @@ local function testRobotPreparation()
     local block = {name = "minecraft:stone", damage = 1, label = "Stone", size = 4, hasTag = false}
     local brew = {name = "witchery:brew", damage = 0, label = "Biome brew", hasTag = true, tag = "wanted"}
     local wrongBrew = {name = brew.name, damage = brew.damage, label = brew.label, hasTag = true, tag = "other"}
-    local database = {address = "db", get = function(slot) return ({block, brew})[slot] end}
+    local databaseSlots = {block, brew}
+    local database = {address = "db", get = function(slot)
+        assert(slot <= 5, "invalid database slot")
+        return databaseSlots[slot]
+    end}
     local function actionLog(name)
         operations[#operations + 1] = name
     end
@@ -592,6 +596,11 @@ local function testRobotPreparation()
     }
     local component = {database = database, upgrade_me = me, inventory_controller = {
         getStackInInternalSlot = function(slot) return cargo[slot] end,
+        storeInternal = function(slot, address, entry)
+            assert(slot == 1 and address == database.address and not databaseSlots[entry])
+            databaseSlots[entry] = assert(cargo[slot])
+            return false
+        end,
         equip = function()
             tool, cargo[selected] = cargo[selected], tool
             return true
@@ -686,7 +695,7 @@ local function testRobotPreparation()
     local answers = {"y"}
     for index = 1, 14 do
         if index == 9 or index == 10 or index == 13 then
-            answers[#answers + 1] = "2"
+            answers[#answers + 1] = "y"
             answers[#answers + 1] = "y"
         else
             answers[#answers + 1] = ""
@@ -694,8 +703,8 @@ local function testRobotPreparation()
     end
     local saved
     modules.serialization = {serialize = function(value)
-        assert(value.useME and value.slots.savanna.slot == 2 and value.slots.savanna.hash == "2")
-        assert(value.slots.jungleHills.slot == 2 and value.slots.undergarden.slot == 2)
+        assert(value.useME and value.slots.savanna.slot == 4 and value.slots.savanna.hash == "4")
+        assert(value.slots.jungleHills.slot == 3 and value.slots.undergarden.slot == 5)
         return "{}"
     end}
     env.io = {read = function() return table.remove(answers, 1) end,
@@ -703,9 +712,13 @@ local function testRobotPreparation()
             assert(path == "/home/robotBiomes.lua")
             return {write = function(_, content) saved = content; return true end, close = function() end}
         end}
-    canReturn, home, front, cargo, operations = true, true, false, {}, {}
+    canReturn, home, front, cargo, operations = true, true, false, {brew}, {}
     util.configure()
     assert(saved and #answers == 0)
+    assert(cargo[1] == brew and databaseSlots[1] == block and databaseSlots[2] == brew)
+    local storeSample = upvalue(util.configure, "storeBrewSample")
+    assert(not storeSample(database), "a full database must preserve all saved items")
+    cargo[1] = nil
     assert(util.prepare("unknown", nil, "Occurs within a River biome."))
     assert(#operations == 0)
     ok, condition = util.prepare("unknown", nil, "Occurs within a Plains biome.", "Requires temperature between Hot and Hellish.")
