@@ -1259,7 +1259,7 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
     local scanCount = 0
 
     while(not isPure) or (not isGeneticallyPerfect) do
-        waitForBeeCycle(sideConfig)
+        waitForBeeCycle(sideConfig, breeder, acclimatiserConfig)
         print("扫描蜜蜂中")
         local offspring = getScannedOffspring(sideConfig)
         scanCount = 0
@@ -1268,7 +1268,7 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
         end
         if scanCount == 0 then
             print("蜂箱中的蜜蜂已被取出，请放回一只公主蜂和一只雄蜂。")
-            waitForBeeCycle(sideConfig)
+            waitForBeeCycle(sideConfig, breeder, acclimatiserConfig)
             print("正在继续育种……")
             goto continue
         end

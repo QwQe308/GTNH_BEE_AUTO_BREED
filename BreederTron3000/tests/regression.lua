@@ -514,6 +514,41 @@ local function testBreeding()
     assert(confirmations == 3 and not next(inventories.output))
     assert(inventories.storage[1] == manualPrincess and inventories.storage[2] == manualDrone
         and inventories.storage[16] == templateReserve)
+
+    -- Ordinary breeding must check the queen again after reinserting hybrid offspring.
+    local left = bee("Princess", 1)
+    local right = bee("Drone", 1)
+    left.individual.displayName = "left"
+    right.individual.displayName = "right"
+    local hybrid = bee("Princess", 2)
+    hybrid.individual.inactive = left.individual.active
+    hybrid.individual.inactive.species = {name = "left"}
+    inventories.storage = {[1] = left, [2] = right}
+    inventories.breeder, inventories.output = {}, {}
+    t = 0
+    local generation, checks = 0, 0
+    local apiary = {}
+    local acclimatiser = {useAcclimatiser = true}
+    local originalAdjust = util.adjustToleranceIfNeeded
+    util.adjustToleranceIfNeeded = function(device, layout, settings, missing)
+        assert(device == apiary and layout == side and settings == acclimatiser and missing == nil)
+        checks = checks + 1
+        assert(generation == checks)
+        inventories.breeder[1] = nil
+        inventories.breeder[3] = generation == 1 and hybrid or bee("Princess", 3)
+        inventories.breeder[4] = generation == 1 and right or bee("Drone", 3)
+        return generation == 2
+    end
+    sleepAction = function()
+        if inventories.breeder[1] and inventories.breeder[2] then
+            generation = generation + 1
+            inventories.breeder[1], inventories.breeder[2] = bee("Queen", generation), nil
+        end
+    end
+    assert(util.breed("target", {allele1 = {name = "left"}, allele2 = {name = "right"},
+        chance = 8, specialConditions = {}}, side, nil, apiary, acclimatiser))
+    assert(generation == 2 and checks == 2 and not next(inventories.output))
+    util.adjustToleranceIfNeeded = originalAdjust
 end
 
 local function testBatchImprint()
