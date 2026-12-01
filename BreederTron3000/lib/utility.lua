@@ -1632,7 +1632,7 @@ local function templateMatches(bee, genes)
         or utility.areGenesEqual({active = genes, inactive = bee.individual.active}))
 end
 
-function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder, acclimatiserConfig)
+function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder, acclimatiserConfig, deepClean)
     local stock = getStorageIndex(sideConfig)
     local size = stock.size
     local templateDrone = transposer.getStackInSlot(sideConfig.storage, size)
@@ -1666,7 +1666,9 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     local stabiliseTolerance = targetGenes ~= templateGenes
     local alreadyImprinted, matchingDroneCount = utility.hasImprintedPair(beeName, sideConfig, targetGenes, basePrincess, 16)
     if alreadyImprinted then
-        cleanImprintStorage(sideConfig, basePrincess, beeName)
+        if deepClean then
+            cleanImprintStorage(sideConfig, basePrincess, beeName)
+        end
         print("该蜂种已有模板基因，跳过压印。")
         return false, matchingDroneCount
     end

@@ -402,6 +402,15 @@ local function testBreeding()
     assert(templateUsed and inventories.storage[16].size == 1)
     assert(util.hasImprintedPair("target", side, inventories.storage[16].individual.active))
 
+    local oldStock = bee("Drone", 9)
+    inventories.storage[8] = oldStock
+    local previousPrincess = inventories.storage[1]
+    local imprinted, matchingCount = util.imprintFromTemplate("target", side)
+    assert(not imprinted and matchingCount == 1 and inventories.storage[8] == oldStock)
+    imprinted, matchingCount = util.imprintFromTemplate("target", side, nil, nil, nil, true)
+    assert(not imprinted and matchingCount == 1 and not inventories.storage[8])
+    assert(inventories.storage[1] == previousPrincess and inventories.storage[16].size == 1)
+
     local waitForMachineOutput = upvalue(util.breedByMutatron, "waitForMachineOutput")
     sleepAction = function()
         if t >= 5 then inventories.output[3] = drone end
@@ -594,6 +603,7 @@ end
 local function testBatchImprint()
     local template = {individual = {active = {}}}
     local checked = {}
+    local expectDeep = false
     local operations = {}
     local acclimatiser = {useAcclimatiser = true}
     local util = {
@@ -612,8 +622,8 @@ local function testBatchImprint()
             return {template = {Princess = 1, Drone = 16}, other = {Princess = 1, Drone = 10}}, template
         end,
         getItemName = function(bee) assert(bee == template); return "template", "Drone" end,
-        imprintFromTemplate = function(name, _, genes)
-            assert(genes == template.individual.active)
+        imprintFromTemplate = function(name, _, genes, _, _, deepClean)
+            assert(genes == template.individual.active and deepClean == expectDeep)
             checked[name] = (checked[name] or 0) + 1
             if name == "other" then
                 assert(operations[1] == 16)
@@ -626,7 +636,10 @@ local function testBatchImprint()
     local modules = {
         ["lib.utility"] = util,
         ["lib.config"] = {slot = {scanner = {ToBeAcc = 10, TempAcc = 11, HumAcc = 12}}},
-        shell = {parse = function(...) return {...}, {} end},
+        shell = {parse = function(mode, option)
+            assert(option == (expectDeep and "--deep" or nil))
+            return {mode}, {deep = option == "--deep"}
+        end},
         component = {
             list = function(kind) return kind == "tile_for_apiculture_0_name" and {true} or {} end,
             tile_for_apiculture_0_name = {},
@@ -635,9 +648,16 @@ local function testBatchImprint()
     }
     local env = setmetatable({require = function(name) return assert(modules[name]) end,
         print = function() end}, {__index = _G})
-    assert(load(read("BreederTron3000.lua"), "CLI", "t", env))("imprint")
+    local run = assert(load(read("BreederTron3000.lua"), "CLI", "t", env))
+    run("imprint")
     assert(checked.template == 1 and checked.other == 1)
     assert(table.concat(operations, ",") == "16,imprint,32")
+    for _, option in ipairs({"-deep", "--deep"}) do
+        checked, operations, expectDeep = {}, {}, true
+        run("imprint", option)
+        assert(checked.template == 1 and checked.other == 1)
+        assert(table.concat(operations, ",") == "16,imprint,32")
+    end
 end
 
 local function testRobotPreparation()

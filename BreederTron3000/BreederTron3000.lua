@@ -1,5 +1,11 @@
 local shell = require("shell")
-local args,flags = shell.parse(...)
+local arguments = table.pack(...)
+for i = 1, arguments.n do
+    if arguments[i] == "--" then break end
+    if arguments[i] == "-deep" then arguments[i] = "--deep" end
+end
+local args,flags = shell.parse(table.unpack(arguments, 1, arguments.n))
+local deepClean = flags.deep == true
 
 local programMode = args[1] and args[1]:lower()
 local targetBee = args[2]
@@ -9,6 +15,7 @@ local function printUsage()
     print("在程序模式\"breed\"和\"convert\"中需要目标蜜蜂。基因压印模式接受它作为可选参数")
     print("可用模式：breed（育种模式）, imprint（基因压印模式）, convert（（公主蜂）转换模式）")
     print("支持的标志：")
+    print("-deep 或 --deep：压印时也清理已有有效留种配对的蜂种的旧雄蜂")
     print("--noFinalImprint || 如果在育种模式下使用，最终的蜜蜂不会进行基因压印（以防你想要这只蜜蜂的基因）")
     print("--swarm || 如果在（公主蜂）转换模式下使用，转换将对每个公主蜜蜂进行")
     print("--mutatron || 如果在育种模式下使用，繁殖将使用变异器和基因压印器。（设置复杂，请参考教程）")
@@ -279,7 +286,7 @@ if programMode == "breed" then
                             os.sleep(5)
                         end
                         util.populateBee(beeName, sideConfig, 8, breeder, acclimatiserConfig)
-                        util.imprintFromTemplate(beeName, sideConfig, nil, breeder, acclimatiserConfig)
+                        util.imprintFromTemplate(beeName, sideConfig, nil, breeder, acclimatiserConfig, deepClean)
                     end
                     util.populateBee(beeName, sideConfig, 32, breeder, acclimatiserConfig)
                     breedingChain[beeName] = nil
@@ -298,7 +305,8 @@ if programMode == "breed" then
 elseif imprintMode then
     local templateSpecies,_ = util.getItemName(templateDrone)
     local function imprintAndPopulate(name)
-        local imprinted, matchingDroneCount = util.imprintFromTemplate(name, sideConfig, templateDrone.individual.active, breeder, acclimatiserConfig)
+        local imprinted, matchingDroneCount = util.imprintFromTemplate(
+            name, sideConfig, templateDrone.individual.active, breeder, acclimatiserConfig, deepClean)
         if imprinted then
             util.populateBee(name, sideConfig, 32, breeder, acclimatiserConfig, true)
         elseif matchingDroneCount and matchingDroneCount < 16 then
