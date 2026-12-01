@@ -594,34 +594,50 @@ end
 local function testBatchImprint()
     local template = {individual = {active = {}}}
     local checked = {}
+    local operations = {}
+    local acclimatiser = {useAcclimatiser = true}
     local util = {
-        getOrCreateSideConfig = function() return {storage = 0, scanner = 1, output = 2, garbage = 3} end,
+        getOrCreateSideConfig = function() return {storage = 0, scanner = 1, output = 2, garbage = 3, apiaryBreaker = 0, acclimatiserBreaker = 1} end,
         checkOutputChest = function() return true end,
+        getOrCreateAcclimatiserConfig = function() return acclimatiser end,
+        hasImprintedPair = function() return false end,
+        findImprintedStockDrone = function() return nil end,
+        populateBee = function(name, _, count, _, settings, stabiliseTolerance)
+            assert(name == "other" and settings == acclimatiser)
+            operations[#operations + 1] = count
+            assert((count == 16 and not stabiliseTolerance) or (count == 32 and stabiliseTolerance))
+        end,
         getImprintTargetGenes = function(genes) return genes end,
         listBeesInStorage = function()
-            return {template = {Princess = 1, Drone = 16}, other = {Princess = 1, Drone = 16}}, template
+            return {template = {Princess = 1, Drone = 16}, other = {Princess = 1, Drone = 10}}, template
         end,
         getItemName = function(bee) assert(bee == template); return "template", "Drone" end,
         imprintFromTemplate = function(name, _, genes)
             assert(genes == template.individual.active)
             checked[name] = (checked[name] or 0) + 1
+            if name == "other" then
+                assert(operations[1] == 16)
+                operations[#operations + 1] = "imprint"
+                return true
+            end
             return false, 16
         end,
     }
     local modules = {
         ["lib.utility"] = util,
-        ["lib.config"] = {slot = {scanner = {}}},
+        ["lib.config"] = {slot = {scanner = {ToBeAcc = 10, TempAcc = 11, HumAcc = 12}}},
         shell = {parse = function(...) return {...}, {} end},
         component = {
-            list = function(kind) return kind == "for_alveary_0" and {true} or {} end,
-            for_alveary_0 = {},
-            transposer = {getInventorySize = function(side) return side == 4 and 9 or 27 end},
+            list = function(kind) return kind == "tile_for_apiculture_0_name" and {true} or {} end,
+            tile_for_apiculture_0_name = {},
+            transposer = {getInventorySize = function(side) return side == 4 and 12 or 27 end},
         },
     }
     local env = setmetatable({require = function(name) return assert(modules[name]) end,
         print = function() end}, {__index = _G})
     assert(load(read("BreederTron3000.lua"), "CLI", "t", env))("imprint")
     assert(checked.template == 1 and checked.other == 1)
+    assert(table.concat(operations, ",") == "16,imprint,32")
 end
 
 local function testRobotPreparation()

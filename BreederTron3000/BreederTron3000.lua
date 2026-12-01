@@ -180,7 +180,7 @@ local function replenishStock()
     for name,data in pairs(beeCount) do
         if (not imprintMode or targetBee == nil or name == targetBee) and data["Princess"] ~= nil and data["Drone"] ~= nil then
             if data["Drone"] < 16 and (not imprintMode or needsImprintStock(name)) then
-                util.populateBee(name, sideConfig, 16, breeder, acclimatiserConfig, imprintMode)
+                util.populateBee(name, sideConfig, 16, breeder, acclimatiserConfig)
             end
         end
     end
@@ -315,7 +315,7 @@ elseif imprintMode then
             if not util.convertPrincess(targetBee, sideConfig, nil, breeder, acclimatiserConfig) then
                 return
             end
-            util.populateBee(targetBee, sideConfig, 8, breeder, acclimatiserConfig, true)
+            util.populateBee(targetBee, sideConfig, 8, breeder, acclimatiserConfig)
         end
         imprintAndPopulate(targetBee)
     else
@@ -338,7 +338,7 @@ elseif imprintMode then
                 if not util.convertPrincess(name, sideConfig, nil, breeder, acclimatiserConfig) then
                     goto continue
                 end
-                util.populateBee(name, sideConfig, 8, breeder, acclimatiserConfig, true)
+                util.populateBee(name, sideConfig, 8, breeder, acclimatiserConfig)
                 imprintAndPopulate(name)
             else
                 print(string.format("%s 蜜蜂已有模板基因，跳过压印。", name))
