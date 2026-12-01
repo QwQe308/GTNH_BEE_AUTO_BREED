@@ -57,41 +57,11 @@ local function findCraftable(me, sample)
     return matched, "AE 中没有匹配数据库样本的合成结果。"
 end
 
-local function takeFromME(entry, expectedLabel, deadline)
-    if type(entry) ~= "number" or entry < 1 or entry % 1 ~= 0 then
-        return nil, "请配置有效的数据库样本槽号。"
-    end
-    if not (component.isAvailable("upgrade_me") and component.isAvailable("database")) then
-        return nil, "AE 取货需要已连接的 ME 升级和数据库升级。"
-    end
-    local me, database = component.upgrade_me, component.database
-    if not (me.requestItems and me.isLinked and me.isLinked()) then
-        return nil, "AE 取货需要已连接的 ME 升级和数据库升级。"
-    end
-    local sample = database.get(entry)
-    if not sample or (expectedLabel and sample.label ~= expectedLabel) then
-        return nil, "数据库槽中的物品与配置不符。"
-    end
-    local slot = emptySlot()
-    if not slot then
-        return nil, "机器人背包没有空槽。"
-    end
-    robot.select(slot)
-    if me.requestItems(database.address, entry, 1) == 1 then
-        return slot
-    end
-
-    if not me.getCraftables then
-        return nil, "当前 ME 升级未提供合成查询，请先备货。"
-    end
-    local recipe, reason = findCraftable(me, sample)
-    if not recipe then
-        return nil, reason
-    end
+local function takeCraftedItem(recipe, requestItem, slot, label, deadline)
     if computer.uptime() >= deadline then
         return nil, "等待 AE 取货超时。"
     end
-    print("正在向 AE 下单：" .. (sample.label or sample.name))
+    print("正在向 AE 下单：" .. label)
     local job = recipe.request(1)
     if not job then
         return nil, "AE 未接受合成请求。"
@@ -100,12 +70,110 @@ local function takeFromME(entry, expectedLabel, deadline)
         if job.hasFailed() or job.isCanceled() then
             return nil, "AE 合成任务失败或已取消。"
         end
-        if job.isDone() and me.requestItems(database.address, entry, 1) == 1 then
+        if job.isDone() and requestItem() == 1 then
             return slot
         end
         os.sleep(1)
     end
     return nil, "等待 AE 合成超时，请检查合成 CPU 和材料。"
+end
+
+local function getME()
+    if component.isAvailable("upgrade_me") then
+        local me = component.upgrade_me
+        if me.requestItems and me.isLinked and me.isLinked() then
+            return me
+        end
+    end
+    return nil, "AE 取货需要已连接的 ME 升级。"
+end
+
+local function takeBlockFromME(label, deadline)
+    local me, reason = getME()
+    if not me then
+        return nil, reason
+    end
+    local slot = emptySlot()
+    if not slot then
+        return nil, "机器人背包没有空槽。"
+    end
+
+    local item, recipe
+    local function matches(block)
+        return block and block.label == label and type(block.name) == "string"
+            and type(block.damage) == "number" and block.hasTag == false
+    end
+    for _, candidate in ipairs(me.getItemsInNetwork({label = label})) do
+        if matches(candidate) and candidate.size > 0 then
+            if item and (item.name ~= candidate.name or item.damage ~= candidate.damage) then
+                return nil, "AE 中有多种同名基底，请将正确的方块放入机器人背包：" .. label
+            end
+            item = candidate
+        end
+    end
+    if item then
+        robot.select(slot)
+        if me.requestItems({name = item.name, damage = item.damage, size = 1}) == 1 then
+            return slot
+        end
+        return nil, "AE 库存已变化，未能取到基底：" .. label
+    end
+
+    if me.getCraftables then
+        for _, candidate in ipairs(me.getCraftables({label = label})) do
+            local output = candidate.getStack()
+            if matches(output) then
+                if recipe then
+                    return nil, "AE 中有多个同名基底配方，请将正确的方块放入机器人背包：" .. label
+                end
+                item, recipe = output, candidate
+            end
+        end
+    end
+    if not recipe then
+        return nil, "AE 中找不到同名的普通基底或配方：" .. label
+    end
+    robot.select(slot)
+    return takeCraftedItem(recipe, function()
+        return me.requestItems({name = item.name, damage = item.damage, size = 1})
+    end, slot, label, deadline)
+end
+
+local function takeBrewFromME(entry, expectedLabel, deadline)
+    if type(entry) ~= "number" or entry < 1 or entry % 1 ~= 0 then
+        return nil, "请配置有效的数据库样本槽号。"
+    end
+    if not component.isAvailable("database") then
+        return nil, "按样本取用药水需要数据库升级。"
+    end
+    local me, reason = getME()
+    if not me then
+        return nil, reason
+    end
+    local database = component.database
+    local sample = database.get(entry)
+    if not sample or sample.label ~= expectedLabel then
+        return nil, "数据库槽中的物品与配置不符。"
+    end
+    local slot = emptySlot()
+    if not slot then
+        return nil, "机器人背包没有空槽。"
+    end
+    robot.select(slot)
+    local function requestItem()
+        return me.requestItems(database.address, entry, 1)
+    end
+    if requestItem() == 1 then
+        return slot
+    end
+    if not me.getCraftables then
+        return nil, "当前 ME 升级未提供合成查询，请先备货。"
+    end
+    local recipe, why = findCraftable(me, sample)
+    if not recipe then
+        return nil, why
+    end
+    return takeCraftedItem(recipe, requestItem, slot, sample.label, deadline)
 end
 
 local function throwBrew(slot)
@@ -167,14 +235,14 @@ function robotUtil.prepare(beeName, block)
     if block then
         blockSlot = selectBlock(block)
         if not blockSlot and settings.useME then
-            blockSlot, reason = takeFromME((settings.blocks or {})[block], block, deadline)
+            blockSlot, reason = takeBlockFromME(block, deadline)
         end
         if not blockSlot then
             return false, nil, false, reason or ("机器人背包缺少基底：" .. block)
         end
     end
     if brew then
-        brewSlot, reason = takeFromME(brew.slot, brew.label, deadline)
+        brewSlot, reason = takeBrewFromME(brew.slot, brew.label, deadline)
         if not brewSlot then
             return false, nil, false, reason
         end

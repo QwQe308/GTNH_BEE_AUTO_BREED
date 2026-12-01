@@ -487,7 +487,7 @@ local function testRobotPreparation()
     local now, selected, tool, jobRequested = 0, 1, "pickaxe", false
     local cargo, operations = {}, {}
     local front, home, canReturn, action = true, true, true, "item_used"
-    local block = {name = "minecraft:stone", damage = 0, label = "Stone"}
+    local block = {name = "minecraft:stone", damage = 1, label = "Stone", size = 4, hasTag = false}
     local brew = {name = "witchery:brew", damage = 0, label = "Biome brew", hasTag = true, tag = "wanted"}
     local wrongBrew = {name = brew.name, damage = brew.damage, label = brew.label, hasTag = true, tag = "other"}
     local database = {address = "db", get = function(slot) return ({block, brew})[slot] end}
@@ -496,7 +496,16 @@ local function testRobotPreparation()
     end
     local me = {
         isLinked = function() return true end,
+        getItemsInNetwork = function(filter)
+            assert(filter.label == block.label)
+            return {block}
+        end,
         requestItems = function(address, entry, count)
+            if type(address) == "table" then
+                assert(address.name == block.name and address.damage == block.damage and address.size == 1 and not cargo[selected])
+                cargo[selected] = block
+                return 1
+            end
             assert(address == database.address and count == 1 and not cargo[selected])
             if entry == 2 and not jobRequested then return 0 end
             cargo[selected] = database.get(entry)
@@ -547,7 +556,7 @@ local function testRobotPreparation()
         filesystem = {exists = function() return true end},
         computer = {uptime = function() return now end},
     }
-    local settings = {useME = true, blocks = {Stone = 1},
+    local settings = {useME = true,
         brews = {target = {slot = 2, label = brew.label, condition = "Requires a biome"}}}
     local env = setmetatable({
         require = function(name) return assert(modules[name]) end,
@@ -571,11 +580,25 @@ local function testRobotPreparation()
     assert(not util.prepare("target", "Stone") and #operations == 3)
 
     operations, front = {}, true
-    component.database, component.upgrade_me = nil, nil
+    component.database = nil
     home = true
     util = assert(load(read("lib/robotUtil.lua"), "robotUtil", "t", env))()
     assert(not util.prepare("target", "Stone"))
     assert(front and #operations == 0)
+    cargo = {}
+    assert(util.prepare("other", "Stone"))
+    assert(table.concat(operations, ",") == "break,place")
+
+    operations, front, cargo = {}, true, {}
+    me.getItemsInNetwork = function()
+        return {block, {name = block.name, label = block.label, damage = 2, size = 1, hasTag = false}}
+    end
+    assert(not util.prepare("other", "Stone"))
+    assert(front and #operations == 0)
+
+    operations, front = {}, true
+    cargo[1] = block
+    component.upgrade_me = nil
     settings.useME = false
     assert(util.prepare("target", "Stone"))
     assert(table.concat(operations, ",") == "break,place")
