@@ -550,11 +550,12 @@ local function testBatchImprint()
 end
 
 local function testRobotPreparation()
-    local now, selected, tool, jobRequested = 0, 1, "pickaxe", false
+    local now, selected, tool, jobRequested = 0, 1, "vajra", false
+    local canRestore = true
     local cargo, operations = {}, {}
     local front, home, canReturn, action = true, true, true, "item_used"
     local block = {name = "minecraft:stone", damage = 1, label = "Stone", size = 4, hasTag = false}
-    local brew = {name = "witchery:brew", damage = 0, label = "Biome brew", hasTag = true, tag = "wanted"}
+    local brew = {name = "witchery:brewbottle", damage = 0, label = "Biome brew", hasTag = true, tag = "wanted"}
     local wrongBrew = {name = brew.name, damage = brew.damage, label = brew.label, hasTag = true, tag = "other"}
     local databaseSlots = {block, brew}
     local database = {address = "db", get = function(slot)
@@ -602,6 +603,7 @@ local function testRobotPreparation()
             return false
         end,
         equip = function()
+            if cargo[selected] == "vajra" and not canRestore then return false end
             tool, cargo[selected] = cargo[selected], tool
             return true
         end,
@@ -612,9 +614,14 @@ local function testRobotPreparation()
         count = function(slot) return cargo[slot] and 1 or 0 end,
         select = function(slot) selected = slot end,
         detect = function() return front end,
-        swing = function() assert(tool == "pickaxe"); front = false; actionLog("break"); return true end,
+        swing = function() assert(tool == "vajra"); front = false; actionLog("break"); return true end,
         forward = function() assert(home and not front); home = false; actionLog("forward"); return true end,
-        useUp = function() assert(not home and tool == brew); tool = nil; actionLog("throw"); return true, action end,
+        useUp = function()
+            assert(not home and tool == brew)
+            tool, selected = nil, 4
+            actionLog("throw")
+            return true, action
+        end,
         back = function()
             actionLog("back")
             home = canReturn
@@ -642,12 +649,12 @@ local function testRobotPreparation()
     local util = assert(load(read("lib/robotUtil.lua"), "robotUtil", "t", env))()
     local ok, condition, placed = util.prepare("target", "Stone")
     assert(ok and condition == "Requires a biome" and placed)
-    assert(table.concat(operations, ",") == "break,forward,throw,back,place" and home and tool == "pickaxe")
+    assert(table.concat(operations, ",") == "break,forward,throw,back,place" and home and tool == "vajra")
 
     operations = {}
     action = "block_activated"
     assert(not util.prepare("target", "Stone"))
-    assert(table.concat(operations, ",") == "forward,throw,back" and home and tool == "pickaxe")
+    assert(table.concat(operations, ",") == "forward,throw,back" and home and tool == "vajra")
 
     operations, action, canReturn = {}, "item_used", false
     assert(not util.prepare("target", "Stone"))
@@ -736,6 +743,13 @@ local function testRobotPreparation()
     operations = {}
     assert(util.prepare("unknown", nil, "Requires Hellish temperature.", "Requires Damp humidity."))
     assert(#operations == 0)
+
+    canRestore = false
+    assert(not util.prepare("unknown", nil, "Occurs within a Plains biome."))
+    assert(home and cargo[1] == "vajra" and table.concat(operations, ",") == "forward,throw,back")
+    front, operations = true, {}
+    assert(not util.prepare("other", "Stone"))
+    assert(front and #operations == 0)
 end
 
 local function testInstaller()

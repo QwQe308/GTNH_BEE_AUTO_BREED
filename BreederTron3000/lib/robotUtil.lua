@@ -245,6 +245,7 @@ local function chooseBrew(conditions)
 end
 
 local atHome = true
+local toolSlotReady = true
 local craftTimeout = 90
 
 function robotUtil.check()
@@ -394,7 +395,10 @@ local function takeBrewFromME(entry, expectedLabel, deadline, expectedHash)
 end
 
 local function throwBrew(slot)
-    robot.select(slot)
+    local brew = invControl.getStackInInternalSlot(slot)
+    if not brew or brew.name ~= "witchery:brewbottle" then
+        return false, "背包中的投掷槽没有 Witchery 药水，已取消投掷。"
+    end
     local forward, reason = robot.forward()
     if not forward then
         return false, "机器人无法进入前一格：" .. tostring(reason)
@@ -402,6 +406,7 @@ local function throwBrew(slot)
     atHome = false
     local equipped = false
     local ok, thrown, failure = pcall(function()
+        robot.select(slot)
         if not invControl.equip() then
             return false, "药水无法装入工具槽。"
         end
@@ -412,17 +417,21 @@ local function throwBrew(slot)
         end
         return true
     end)
-    local restored, restoreResult = true, true
     if equipped then
-        restored, restoreResult = pcall(invControl.equip)
+        local restored, restoreResult = pcall(function()
+            -- The first swap put the digging tool into this exact inventory slot.
+            robot.select(slot)
+            return invControl.equip()
+        end)
+        toolSlotReady = restored and restoreResult == true
     end
     local returned, backReason = robot.back()
     atHome = returned == true
     if not atHome then
         return false, "机器人未能返回原位，请复位后重启机器人程序：" .. tostring(backReason)
     end
-    if not restored or not restoreResult then
-        return false, "机器人已返回原位，请检查工具槽。"
+    if not toolSlotReady then
+        return false, "机器人已返回原位，但未能装回挖掘工具。请把金刚杵放回使用栏后重启机器人程序。"
     end
     if not ok then
         return false, "药水投掷失败：" .. tostring(thrown)
@@ -446,6 +455,9 @@ local function configuredBrew(beeName, conditions)
 end
 
 function robotUtil.inspect(beeName, block, ...)
+    if not toolSlotReady then
+        return true, "", "manual", "请把挖掘工具放回机器人使用栏后重启机器人程序。"
+    end
     if not atHome or not invControl then
         return true, "", "manual", "请检查机器人是否已复位并装有物品栏控制器。"
     end
@@ -474,6 +486,9 @@ function robotUtil.inspect(beeName, block, ...)
 end
 
 function robotUtil.prepare(beeName, block, ...)
+    if not toolSlotReady then
+        return false, nil, false, "挖掘工具尚未恢复，请检查使用栏并重启机器人程序。"
+    end
     if not atHome then
         return false, nil, false, "机器人尚未复位。"
     end
