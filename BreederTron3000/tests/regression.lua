@@ -224,19 +224,19 @@ local function testBreeding()
     local routeCondition = "Requires Stone as a foundation."
     local route = {allele1 = {name = "A"}, allele2 = {name = "B"}, specialConditions = {routeCondition, "Requires the Moon."}}
     local calls, notices = {}, {}
-    local inspections, prepared = 0, 0
+    local prepared = 0
     modem.send = function(address, port, command, id, name, blockName, condition)
         assert(address == "robot" and port == 3000 and name == "target" and blockName == "Stone")
         assert(condition == routeCondition)
         calls[#calls + 1] = command
         if command == "inspect" then
-            inspections = inspections + 1
             messages = {{"modem_message", "computer", "robot", 3001, 0, command, id, true, "",
-                inspections >= 3 and "ready" or "missing", inspections >= 3 and "" or "请手动制造基底并放入 AE：Stone"}}
+                "missing", "请手动制造基底并放入 AE：Stone"}}
         elseif command == "prepare" then
             prepared = prepared + 1
-            messages = {{"modem_message", "computer", "robot", 3001, 0, command, id, prepared == 2, "",
-                prepared == 2, "", prepared == 1 and "missing" or ""}}
+            local ready = prepared >= 3
+            messages = {{"modem_message", "computer", "robot", 3001, 0, command, id, ready, "",
+                ready, prepared == 2 and "药水不可用" or "", prepared == 1 and "missing" or ""}}
         else
             error("unexpected robot command")
         end
@@ -250,10 +250,6 @@ local function testBreeding()
     assert(table.concat(notices, "\n"):find("请手动制造基底并放入 AE：Stone", 1, true))
     assert(table.concat(notices, "\n"):find("Requires the Moon.", 1, true))
     t, sleepAction = 0, nil
-    local prepareStep = upvalue(util.breed, "prepareBreedingStep")
-    local ready, _, placed = prepareStep("robot", "target", "Stone", route.specialConditions)
-    assert(ready and placed and t == 10)
-    assert(table.concat(calls, ",") == "inspect,prepare,inspect,inspect,prepare")
     env.print = originalPrint
 
     t = 0
@@ -487,33 +483,7 @@ local function testBreeding()
         {useAcclimatiser = true}, nil, true)
     assert(pulses == 1)
 
-    local handOff = upvalue(util.breed, "handOffBreeding")
     transposer.transferItem = originalTransfer
-    local manualPrincess, manualDrone = bee("Princess", 3), bee("Drone", 3)
-    local templateReserve = bee("Drone", 8)
-    inventories.storage = {[1] = parentPrincess, [2] = parentDrone, [16] = templateReserve}
-    inventories.output, inventories.scanner = {}, {}
-    local confirmations = 0
-    env.io = {read = function()
-        confirmations = confirmations + 1
-        assert(confirmations <= 3)
-        if confirmations == 1 then
-            assert(inventories.output[1] == parentPrincess and inventories.output[2] == parentDrone)
-            inventories.output = {}
-        elseif confirmations == 2 then
-            inventories.output[1] = manualPrincess
-            inventories.output[2] = bee("Drone", 3)
-            inventories.output[2].individual.active = nil
-        else
-            assert(inventories.output[1] == manualPrincess and inventories.scanner[1])
-            inventories.output[2], inventories.scanner[1] = manualDrone, nil
-        end
-        return "ok"
-    end}
-    assert(handOff("target", side, 1, 2))
-    assert(confirmations == 3 and not next(inventories.output))
-    assert(inventories.storage[1] == manualPrincess and inventories.storage[2] == manualDrone
-        and inventories.storage[16] == templateReserve)
 
     -- Ordinary breeding must check the queen again after reinserting hybrid offspring.
     local left = bee("Princess", 1)
@@ -545,10 +515,72 @@ local function testBreeding()
             inventories.breeder[1], inventories.breeder[2] = bee("Queen", generation), nil
         end
     end
-    assert(util.breed("target", {allele1 = {name = "left"}, allele2 = {name = "right"},
-        chance = 8, specialConditions = {}}, side, nil, apiary, acclimatiser))
+    local breedingData = {allele1 = {name = "left"}, allele2 = {name = "right"},
+        chance = 8, specialConditions = {routeCondition}}
+    local confirmations = 0
+    env.io = {read = function()
+        confirmations = confirmations + 1
+        assert(confirmations <= 2 and prepared == confirmations)
+        assert(inventories.storage[1] == left and inventories.storage[2] == right)
+        assert(not next(inventories.breeder) and not next(inventories.output))
+        return "retry"
+    end}
+    assert(util.breed("target", breedingData, side, "robot", apiary, acclimatiser))
+    assert(confirmations == 2 and table.concat(calls, ",") == "inspect,prepare,prepare,prepare")
     assert(generation == 2 and checks == 2 and not next(inventories.output))
+
+    -- Failed manual offspring must trigger normal parent recovery and retry.
+    local originalConvert, originalPopulate = util.convertPrincess, util.populateBee
+    local converted, replenished = 0, 0
+    cfg.breedingRetryLimit = 2
+    inventories.storage = {[1] = left, [2] = right}
+    inventories.breeder, inventories.scanner, inventories.garbage = {}, {}, {}
+    local failedPrincess, failedDrone = bee("Princess", 4), bee("Drone", 4)
+    failedPrincess.individual = {active = left.individual.active, inactive = left.individual.active, displayName = "left"}
+    failedDrone.individual = failedPrincess.individual
+    util.convertPrincess = function(name)
+        assert(name == "left" and inventories.breeder[1] == failedPrincess)
+        converted = converted + 1
+        inventories.breeder[1], inventories.storage[1] = nil, left
+        return true
+    end
+    util.populateBee = function(name, layout, count)
+        assert(name == "left" and layout == side and count == 16)
+        replenished = replenished + 1
+        inventories.storage[2] = right
+    end
+    confirmations, generation, checks, t = 0, 1, 1, 0
+    local originalSleepAction = sleepAction
+    sleepAction = function()
+        if inventories.scanner[1] then
+            assert(inventories.scanner[1].name == "Forestry:beeDroneGE")
+            inventories.scanner[1], inventories.output[6] = nil, bee("Drone", 3)
+        else
+            originalSleepAction()
+        end
+    end
+    env.io = {read = function()
+        confirmations = confirmations + 1
+        if confirmations == 1 or confirmations == 3 then
+            assert(inventories.storage[1] == left and inventories.storage[2] == right)
+            return "manual"
+        end
+        assert(confirmations <= 4 and inventories.output[1] == left and inventories.output[2] == right)
+        if confirmations == 2 then
+            inventories.output = {failedPrincess, failedDrone}
+        else
+            inventories.output = {[3] = comb, [5] = hybrid, [6] = {name = "Forestry:beeDroneGE", size = 1}}
+        end
+        return "ok"
+    end}
+    -- On restart the robot can prepare the foundation, but cannot cover the additional condition.
+    breedingData.specialConditions[2] = "Requires the Moon."
+    assert(util.breed("target", breedingData, side, "robot", apiary, acclimatiser))
+    assert(confirmations == 4 and converted == 1 and replenished == 1)
+    assert(generation == 2 and checks == 2 and not next(inventories.scanner))
+    assert(next(inventories.output) == 3 and inventories.output[3] == comb and not next(inventories.output, 3))
     util.adjustToleranceIfNeeded = originalAdjust
+    util.convertPrincess, util.populateBee = originalConvert, originalPopulate
 end
 
 local function testBatchImprint()

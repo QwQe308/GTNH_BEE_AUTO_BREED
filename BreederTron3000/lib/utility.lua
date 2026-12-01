@@ -575,27 +575,32 @@ local function readScanResults(output, outputSize, readSlotsDirectly)
     return offspring, scanned, returned
 end
 
-local function getScannedOffspring(sideConfig)
+local function getScannedOffspring(sideConfig, fromManualOutput)
     local outputSize = transposer.getInventorySize(sideConfig.output)
     local scannerSlots = math.min(5, transposer.getInventorySize(sideConfig.scanner))
     local expected = {Princess = 0, Drone = 0}
     local pending = {}
     local products = {}
-    for slot = 3, 9 do
-        local item = transposer.getStackInSlot(sideConfig.breeder, slot)
+    local source = fromManualOutput and sideConfig.output or sideConfig.breeder
+    local firstSlot, lastSlot = 3, 9
+    if fromManualOutput then
+        firstSlot, lastSlot = 1, outputSize
+    end
+    for slot = firstSlot, lastSlot do
+        local item = transposer.getStackInSlot(source, slot)
         if item then
             local beeType = beeTypes[item.name]
             if beeType == "Princess" or beeType == "Drone" then
                 expected[beeType] = expected[beeType] + item.size
-                if item.individual and item.individual.active and item.individual.inactive then
+                if not (item.individual and item.individual.active and item.individual.inactive) then
+                    pending[slot] = item.size
+                elseif not fromManualOutput then
                     repeat
                         safeTransfer(sideConfig.breeder, sideConfig.output, item.size, slot, "breeder", "output")
                         item = transposer.getStackInSlot(sideConfig.breeder, slot)
                     until item == nil
-                else
-                    pending[slot] = item.size
                 end
-            elseif not beeType then
+            elseif not fromManualOutput and not beeType then
                 products[slot] = item.size
             end
         end
@@ -614,7 +619,7 @@ local function getScannedOffspring(sideConfig)
     while next(pending) do
         for slot, count in pairs(pending) do
             for scannerSlot = 1, scannerSlots do
-                local moved = transposer.transferItem(sideConfig.breeder, sideConfig.scanner, count, slot, scannerSlot)
+                local moved = transposer.transferItem(source, sideConfig.scanner, count, slot, scannerSlot)
                 if moved > 0 then
                     lastSubmission = computer.uptime()
                     submissionWarned = false
@@ -1005,7 +1010,7 @@ function utility.confirmBreedingPlan(chain, robotAddress, useMutatron)
         local requirements = step.specialConditions or {}
         print(string.format("%s（%s + %s）", name, step.allele1.name, step.allele2.name))
         if useMutatron and utility.isBeeSpeciesBlacklistedInMutatron(name) then
-            print("  该步骤需要人工育种。请在收到亲本后自行突变，再把目标纯种公主蜂和雄蜂放回输出箱。")
+            print("  该步骤需要人工育种。请在收到亲本后自行突变，再把本轮产出的公主蜂和雄蜂放回输出箱。")
             for _, requirement in ipairs(requirements) do print("  " .. requirement) end
         elseif not useMutatron and #requirements > 0 then
             local foundation, foundationCondition, multipleFoundations = foundationFor(requirements)
@@ -1023,7 +1028,7 @@ function utility.confirmBreedingPlan(chain, robotAddress, useMutatron)
                     end
                     if reason and reason ~= "" then print("  " .. reason) end
                     if status == "missing" then
-                        print("  到达这一步时若仍缺货，程序会等待 AE 补货。")
+                        print("  到达这一步时若仍缺货，请在 AE 补货后输入 retry。")
                     end
                 else
                     print("  未能查询机器人库存和群系绑定。")
@@ -1039,7 +1044,7 @@ function utility.confirmBreedingPlan(chain, robotAddress, useMutatron)
                 end
             end
             if manual then
-                print("  到达步骤时仍无法自动满足条件，程序会交付亲本，等待目标纯种公主蜂和雄蜂返回。")
+                print("  无法自动满足条件时，可领取亲本进行人工育种，再放回本轮产出。")
             end
         end
     end
@@ -1052,33 +1057,42 @@ function utility.confirmBreedingPlan(chain, robotAddress, useMutatron)
     end
 end
 
-local function prepareBreedingStep(robotAddress, beeName, foundation, requirements)
-    local warned = false
-    local connectionWarning = false
-    while true do
-        local success, _, covered, placed, reason, status =
+local function prepareBreedingStep(robotAddress, beeName, foundation, foundationCondition, requirements)
+    local handled = {}
+    if robotCanPrepare[robotAddress] then
+        print("正在等待机器人准备突变条件……")
+        local success, _, covered, placed, reason =
             requestRobot(robotAddress, "prepare", beeName, foundation or "", table.unpack(requirements))
-        if status ~= "missing" or not foundation then
-            return success, covered, placed, reason
+        if success == nil then
+            print("机器人准备超时，请检查机器人位置和连接。")
+            return false
         end
-        if not warned then
-            print("暂停 " .. beeName .. " 的杂交。请手动制造并将基底放入 AE：" .. foundation)
-            warned = true
+        if not success then
+            print("机器人未能完成准备：" .. tostring(reason or "请检查机器人。"))
+            return false
         end
-        repeat
-            os.sleep(5)
-            local inspected
-            inspected, _, covered, status, reason =
-                requestRobot(robotAddress, "inspect", beeName, foundation, table.unpack(requirements))
-            if not inspected and not connectionWarning then
-                print("暂时无法查询机器人，程序将继续等待连接恢复。")
-                connectionWarning = true
-            end
-        until inspected and status ~= "missing"
-        if status ~= "ready" then
-            return false, "", false, reason
+        if placed and foundationCondition then
+            print("机器人已放置：" .. foundation)
+            handled[foundationCondition] = true
         end
+        if type(covered) == "string" and covered ~= "" then
+            print("机器人已投掷季节变迁之酿。")
+            markCovered(handled, covered)
+        end
+    elseif foundation then
+        print("正在让机器人放置：" .. foundation)
+        if not requestRobot(robotAddress, "place", foundation) then
+            print("机器人无法放置 " .. foundation .. "，请检查基底。")
+            return false
+        end
+        print("机器人已放置：" .. foundation)
+        handled[foundationCondition] = true
     end
+    for _, requirement in ipairs(requirements) do
+        if not handled[requirement] then return false end
+    end
+    print("机器人已处理全部突变条件，继续育种。")
+    return true
 end
 
 local function handOffBreeding(beeName, sideConfig, princessSlot, droneSlot)
@@ -1104,63 +1118,27 @@ local function handOffBreeding(beeName, sideConfig, princessSlot, droneSlot)
         print("雄蜂未能送到输出箱，已尝试收回公主蜂。")
         return false
     end
-    local availableSlots = math.min(5, transposer.getInventorySize(sideConfig.scanner))
-    print(string.format("请取走输出箱第 %d、%d 槽的亲本，手动培育 %s。放回至少一只该蜂种纯种公主蜂和一只纯种雄蜂，再输入 ok。",
+    print(string.format("请取走输出箱第 %d、%d 槽的亲本，手动培育 %s。取走剩余亲本，将本轮产出的一只公主蜂和雄蜂放回输出箱，再输入 ok。",
         empty[1], empty[2], beeName))
     while true do
         local answer = io.read()
         if not answer then return false end
         if answer == "ok" then
-            local marked = {}
-            local found, pending = {}, {}
-            local otherBee = false
+            local found = {}
             for slot = 1, size do
                 local bee = transposer.getStackInSlot(sideConfig.output, slot)
-                local name, kind = utility.getItemName(bee)
-                if name == beeName and (kind == "Princess" or kind == "Drone") then
-                    if utility.getBeePureness(beeName, bee) == 2 then
-                        found[kind] = true
-                        marked[slot] = bee.size
-                    elseif not (bee.individual.active and bee.individual.inactive) then
-                        pending[slot] = bee.size
-                    else
-                        otherBee = true
-                    end
-                elseif bee and beeTypes[bee.name] then
-                    otherBee = true
-                end
+                local kind = bee and beeTypes[bee.name]
+                if kind then found[kind] = (found[kind] or 0) + bee.size end
             end
-            if found.Princess and found.Drone and not otherBee and not next(pending) then
-                local storage = archiveView(sideConfig)
-                for slot, count in pairs(marked) do
-                    storeRecoveredBee(sideConfig, slot, count, storage)
-                end
+            if found.Princess == 1 and found.Drone and not found.Queen then
                 return true
             end
-            if otherBee then
-                print("请从输出箱取走剩余亲本和其他不符合要求的蜜蜂。")
-            elseif next(pending) then
-                local submitted = false
-                for slot, count in pairs(pending) do
-                    for scannerSlot = 1, availableSlots do
-                        if transferItem(sideConfig.output, sideConfig.scanner, count, slot, scannerSlot) > 0 then
-                            submitted = true
-                            break
-                        end
-                    end
-                end
-                if submitted then
-                    print("已将未扫描的后代送去扫描。请等蜜蜂回到输出箱，再输入 ok。")
-                else
-                    print("扫描仪输入槽暂时不可用，请检查扫描仪。")
-                end
-            end
         end
-        print("请确认输出箱有目标蜂种的纯种公主蜂和雄蜂，再输入 ok。")
+        print("请确认输出箱中有本轮产出的一只公主蜂和雄蜂，并取走蜂后，再输入 ok。")
     end
 end
 
-function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig, restarts)
+function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig, restarts, manualOnly)
     print("正在尝试杂交 " .. beeName .. " 的蜜蜂.")
     local basePrincessSlot, baseDroneSlot = utility.findPair(breedData, sideConfig)
     if basePrincessSlot == -1 or baseDroneSlot == -1 then
@@ -1191,61 +1169,42 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
         print("使用蜂箱组时无法确定实际突变概率，可能产生其他品种。")
     end
     local requirements = breedData.specialConditions or {}
-    if next(requirements) ~= nil then
+    local manual = manualOnly
+    if #requirements > 0 then
         print("该目标种群的突变有如下特殊要求：")
-        local foundation, foundationCondition, multipleFoundations = foundationFor(requirements)
         for _, requirement in ipairs(requirements) do
             print("突变条件：" .. requirement)
         end
-        local handled = {}
-        local preparationFailed = false
-        if robotAddress and not multipleFoundations then
-            if robotCanPrepare[robotAddress] then
-                print("正在等待机器人准备突变条件……")
-                local success, brewCondition, placed, reason =
-                    prepareBreedingStep(robotAddress, beeName, foundation, requirements)
-                if success == nil then
-                    print("机器人准备超时。请检查机器人位置，并在其他装置完成人工育种。")
-                    return handOffBreeding(beeName, sideConfig, basePrincessSlot, baseDroneSlot)
+        local foundation, foundationCondition, multipleFoundations = foundationFor(requirements)
+        if not manualOnly and robotAddress and not multipleFoundations then
+            while not prepareBreedingStep(robotAddress, beeName, foundation, foundationCondition, requirements) do
+                print("突变条件尚未满足。补齐方块或药水后输入 retry 重新检查，输入 manual 领取亲本进行人工育种。")
+                local answer = io.read()
+                while answer and answer ~= "retry" and answer ~= "manual" do
+                    print("请输入 retry 或 manual。")
+                    answer = io.read()
                 end
-                if not success then
-                    print("机器人未能完成准备：" .. tostring(reason or "请检查机器人。"))
-                    preparationFailed = true
-                elseif placed and foundationCondition then
-                    print("机器人已放置：" .. foundation)
-                    handled[foundationCondition] = true
-                end
-                if type(brewCondition) == "string" and brewCondition ~= "" then
-                    print("机器人已投掷季节变迁之酿。")
-                    markCovered(handled, brewCondition)
-                end
-            elseif foundation then
-                print("正在让机器人放置：" .. foundation)
-                if requestRobot(robotAddress, "place", foundation) then
-                    print("机器人已放置：" .. foundation)
-                    handled[foundationCondition] = true
-                else
-                    print("机器人无法放置 " .. foundation .. "，请手动放置。")
-                    preparationFailed = true
+                if not answer then return false end
+                if answer == "manual" then
+                    manual = true
+                    break
                 end
             end
-        end
-        local allHandled = true
-        for _, req in pairs(requirements) do
-            if not handled[req] then
-                allHandled = false
-                break
-            end
-        end
-        if allHandled and not preparationFailed then
-            print("机器人已处理全部突变条件，继续育种。")
         else
-            return handOffBreeding(beeName, sideConfig, basePrincessSlot, baseDroneSlot)
+            manual = true
         end
     end
 
-    safeTransfer(sideConfig.storage,sideConfig.breeder, 1, basePrincessSlot, "storage", "breeder")
-    safeTransfer(sideConfig.storage,sideConfig.breeder, 1, baseDroneSlot, "storage", "breeder")
+    local fromManualOutput = false
+    if manual then
+        if not handOffBreeding(beeName, sideConfig, basePrincessSlot, baseDroneSlot) then
+            return false
+        end
+        fromManualOutput = true
+    else
+        safeTransfer(sideConfig.storage,sideConfig.breeder, 1, basePrincessSlot, "storage", "breeder")
+        safeTransfer(sideConfig.storage,sideConfig.breeder, 1, baseDroneSlot, "storage", "breeder")
+    end
     local isPure = false
     local isGeneticallyPerfect = false --In this case genetic perfection refers to the bee having the same active and inactive genes
     local messageSent = false --About mutation frames
@@ -1256,13 +1215,22 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
     local bestDrone = nil
     local bestDronePureness = -1
     local bestDroneSlot = nil
-    local scanCount = 0
+    local offspring
+
+    local function discardRemainingOffspring()
+        for slot in pairs(offspring) do
+            safeTransfer(sideConfig.output, sideConfig.garbage, 64, slot, "output", "garbage")
+        end
+    end
 
     while(not isPure) or (not isGeneticallyPerfect) do
-        waitForBeeCycle(sideConfig, breeder, acclimatiserConfig)
+        if not fromManualOutput then
+            waitForBeeCycle(sideConfig, breeder, acclimatiserConfig)
+        end
         print("扫描蜜蜂中")
-        local offspring = getScannedOffspring(sideConfig)
-        scanCount = 0
+        offspring = getScannedOffspring(sideConfig, fromManualOutput)
+        fromManualOutput = false
+        local scanCount = 0
         for slot in pairs(offspring) do
             scanCount = math.max(scanCount, slot)
         end
@@ -1319,7 +1287,7 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
                 print("目标蜜蜂的其它等位基因为杂合子，需要继续繁育提纯")
                 safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder") --Send princess to breeding slot
                 safeTransfer(sideConfig.output, sideConfig.breeder, 1, bestDroneSlot, "output", "breeder") --Send drone to breeding slot
-                dumpOutput(sideConfig, scanCount)
+                discardRemainingOffspring()
             end
         elseif (princessPureness + bestDronePureness) > 0 then
             if (not messageSent) then
@@ -1333,9 +1301,7 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
             print("正在将" .. princessSpecies .. " 公主蜂和" .. droneSpecies .. " 雄蜂进行杂交")
             safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder") --Send princess to breeding slot
             safeTransfer(sideConfig.output, sideConfig.breeder, 1, bestDroneSlot, "output", "breeder") --Send drone to breeding slot
-            for i=1,scanCount do --Move the other drones to the garbage container
-                safeTransfer(sideConfig.output, sideConfig.garbage, 64, i, "output", "garbage")
-            end
+            discardRemainingOffspring()
         else
             print("目标种群未找到（杂交失败）")
             print("正在搜索备用的雄蜂")
@@ -1344,13 +1310,11 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
                 print("已找到备用雄蜂，蜂种纯度：" .. bestReserveScore .. "/" .. "2")
                 safeTransfer(sideConfig.garbage, sideConfig.breeder, 1, bestReserveSlot, "garbage", "breeder")
                 safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
-                dumpOutput(sideConfig, scanCount)
+                discardRemainingOffspring()
             else
                 print("找不到一个好的备用雄蜂！准备重新从父代种开始杂交。")
                 safeTransfer(sideConfig.output,sideConfig.breeder, 1, princessSlot, "output", "breeder") -- Move to breeder for conversion
-                for i=1,scanCount do --Get rid of the useless bees
-                    safeTransfer(sideConfig.output, sideConfig.garbage, 64, i, "output", "garbage")
-                end
+                discardRemainingOffspring()
                 if (restarts or 0) >= config.breedingRetryLimit then
                     print("已达到育种重试上限。公主蜂留在蜂箱，请检查亲本和突变条件。")
                     return false
@@ -1359,12 +1323,12 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
                     return false
                 end
                 utility.populateBee(basePrincessSpecies, sideConfig, 16, breeder, acclimatiserConfig)
-                return utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig, (restarts or 0) + 1)
+                return utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig, (restarts or 0) + 1, manualOnly)
             end
         end
         ::continue::
     end
-    for i=1,scanCount do
+    for i in pairs(offspring) do
         if i ~= bestDroneSlot and i ~= princessSlot then
             safeTransfer(sideConfig.output,sideConfig.garbage, 64, i, "output", "garbage") --Move irrelevant drones to garbage
         end
@@ -1383,15 +1347,15 @@ end
 function utility.breedByMutatron(beeName, breedData, sideConfig, breeder, acclimatiserConfig)
     assert(breeder ~= nil, "未检测到蜂箱组件。")
     print("正在使用诱变机培育 " .. beeName .. " 蜂。")
+    if utility.isBeeSpeciesBlacklistedInMutatron(beeName) then
+        print("该蜂种无法通过诱变机培育。")
+        return utility.breed(beeName, breedData, sideConfig, nil, breeder, acclimatiserConfig, nil, true)
+    end
+
     local basePrincessSlot, baseDroneSlot = utility.findPair(breedData, sideConfig)
     if basePrincessSlot == -1 or baseDroneSlot == -1 then
         print("找不到 " .. beeName .. " 蜂的亲本，停止育种。")
         return false
-    end
-
-    if utility.isBeeSpeciesBlacklistedInMutatron(beeName) then
-        print("该蜂种无法通过诱变机培育。")
-        return handOffBreeding(beeName, sideConfig, basePrincessSlot, baseDroneSlot)
     end
 
     safeTransfer(sideConfig.storage,sideConfig.scanner, 1, basePrincessSlot, "storage", "mutatron", config.slot.scanner.Mutatron, true)
