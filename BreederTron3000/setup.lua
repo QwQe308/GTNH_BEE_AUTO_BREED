@@ -210,4 +210,12 @@ if not ok then
 end
 
 print("安装完成。分支 " .. branch .. "，版本 " .. revision)
+if robot then
+    local configured, failure = pcall(function()
+        return assert(loadfile(filesystem.concat(root, "robot.lua")))("--configure")
+    end)
+    if not configured then
+        io.stderr:write("机器人配置未完成：" .. tostring(failure) .. "\n请运行 robot --configure 重新配置。\n")
+    end
+end
 shell.execute("reboot")

@@ -13,6 +13,139 @@ if filesystem.exists(configPath) then
     assert(type(settings) == "table", "机器人配置必须返回一个表。")
 end
 
+local profiles = {
+    {name = "热带草原 Savanna", aliases = {"savanna"}, tags = {"plains", "hot"}, temperature = "hot", humidity = "arid"},
+    {name = "丛林边缘 Jungle Edge", aliases = {"jungle edge"}, tags = {"jungle", "forest"}, temperature = "warm"},
+    {name = "魔法森林 Magical Forest", aliases = {"magical forest"}, tags = {"magical"}},
+    {name = "冰山 Ice Mountains", aliases = {"ice mountains"}, tags = {"mountain", "snowy", "cold"}, temperature = "icy"},
+    {name = "温暖且潮湿的群系（请先在蜂箱确认是 Warm / Damp）", aliases = {}, tags = {}, temperature = "warm", humidity = "damp"},
+}
+local bindingsPath = "/home/robotBiomes.lua"
+local bindings
+if filesystem.exists(bindingsPath) then
+    bindings = assert(loadfile(bindingsPath))()
+end
+
+function robotUtil.configure()
+    print("启用机器人 AE 取货和常用群系药水配置？输入 y 启用，n 关闭，直接回车保留现有设置。")
+    local answer = io.read()
+    if answer ~= "y" and answer ~= "n" then
+        return
+    end
+    local configured = {useME = answer == "y", slots = {}}
+    if configured.useME then
+        if not component.isAvailable("upgrade_me") then
+            print("未检测到 ME 升级，已保留现有设置。")
+            return
+        end
+        if component.isAvailable("database") then
+            local database = component.database
+            for index, profile in ipairs(profiles) do
+                print("请为 " .. profile.name .. " 提供数据库里的喷溅版季节变迁之酿样本槽号，直接回车跳过。")
+                while true do
+                    local entry = io.read()
+                    if not entry then return end
+                    if entry == "" then break end
+                    local slot = tonumber(entry)
+                    local ok, sample = false, nil
+                    if slot and slot >= 1 and slot % 1 == 0 then
+                        ok, sample = pcall(database.get, slot)
+                    end
+                    if ok and sample and sample.name == "witchery:brewbottle" then
+                        print("样本：" .. tostring(sample.label) .. "。确认它是该群系的喷溅药水？输入 y 确认。")
+                        if io.read() == "y" then
+                            configured.slots[index] = {slot = slot, label = sample.label, hash = database.computeHash(slot)}
+                            break
+                        end
+                    else
+                        print("该槽号没有 Witchery 药水样本，请重试。")
+                    end
+                end
+            end
+        else
+            print("未检测到数据库升级，仍可启用 AE 基底取货。")
+        end
+    end
+    local serialization = require("serialization")
+    local file = assert(io.open(bindingsPath, "w"))
+    assert(file:write("return " .. serialization.serialize(configured)))
+    file:close()
+    bindings = configured
+    print("机器人 AE 设置已保存。")
+end
+
+local temperatures = {icy = 1, cold = 2, normal = 3, warm = 4, hot = 5, hellish = 6,
+    ["冰冷"] = 1, ["寒冷"] = 2, ["普通"] = 3, ["温暖"] = 4, ["炎热"] = 5, ["地狱"] = 6}
+local humidities = {arid = 1, normal = 2, damp = 3, ["干燥"] = 1, ["普通"] = 2, ["潮湿"] = 3}
+
+local function climateCondition(condition)
+    local text = condition:lower():gsub("%.$", "")
+    local name = text:match("^occurs within an? (.+) biome$") or text:match("^该突变只可能在(.+)生物群系中发生。$")
+    if name then
+        local tags = {["森林"]="forest", ["平原"]="plains", ["丛林"]="jungle", ["山地"]="mountain",
+            ["寒冷"]="cold", ["炎热"]="hot", ["魔法"]="magical", ["积雪"]="snowy"}
+        return "tags", tags[name] or name
+    end
+    name = text:match("^required biome:? (.+)$") or text:match("^requires biome:? (.+)$")
+        or text:match("^requires the (.+) biome$")
+    if name then return "aliases", name end
+    local low, high = text:match("^requires temperature between (.+) and (.+)$")
+    if not low then
+        low, high = text:match("^该突变会在温度处于(.+)和(.+)之间时发生。$")
+    end
+    low = low or text:match("^requires (.+) temperature$") or text:match("^该突变仅在温度为(.+)时发生。$")
+    if low then
+        return "temperature", temperatures[low], temperatures[high or low]
+    end
+    low, high = text:match("^requires humidity between (.+) and (.+)$")
+    if not low then
+        low, high = text:match("^该突变会在湿度处于(.+)和(.+)之间时发生。$")
+    end
+    low = low or text:match("^requires (.+) humidity$") or text:match("^该突变仅在湿度为(.+)时发生。$")
+    if low then
+        return "humidity", humidities[low], humidities[high or low]
+    end
+end
+
+local function chooseBrew(conditions)
+    local matches = {}
+    for _, condition in ipairs(conditions) do
+        local key, value, maximum = climateCondition(condition)
+        if key then
+            if not value or (type(value) == "number" and not maximum) then return end
+            matches[#matches + 1] = {key, value, condition, maximum}
+        end
+    end
+    if #matches == 0 then return end
+    for index, profile in ipairs(profiles) do
+        local brew = bindings.slots[index]
+        if brew then
+            local fits = true
+            for _, match in ipairs(matches) do
+                local property = profile[match[1]]
+                local found = property == match[2]
+                if match[4] then
+                    local scale = match[1] == "temperature" and temperatures or humidities
+                    local level = scale[property]
+                    found = level and level >= match[2] and level <= match[4]
+                elseif type(property) == "table" then
+                    for _, value in ipairs(property) do
+                        if value == match[2] then found = true end
+                    end
+                end
+                if not found then fits = false; break end
+            end
+            if fits then
+                local covered = {}
+                for _, match in ipairs(matches) do
+                    covered[#covered + 1] = match[3]
+                end
+                return brew, table.concat(covered, "\n")
+            end
+        end
+    end
+end
+
 local atHome = true
 local craftTimeout = 90
 
@@ -139,7 +272,7 @@ local function takeBlockFromME(label, deadline)
     end, slot, label, deadline)
 end
 
-local function takeBrewFromME(entry, expectedLabel, deadline)
+local function takeBrewFromME(entry, expectedLabel, deadline, expectedHash)
     if type(entry) ~= "number" or entry < 1 or entry % 1 ~= 0 then
         return nil, "请配置有效的数据库样本槽号。"
     end
@@ -152,7 +285,7 @@ local function takeBrewFromME(entry, expectedLabel, deadline)
     end
     local database = component.database
     local sample = database.get(entry)
-    if not sample or sample.label ~= expectedLabel then
+    if not sample or sample.label ~= expectedLabel or (expectedHash and database.computeHash(entry) ~= expectedHash) then
         return nil, "数据库槽中的物品与配置不符。"
     end
     local slot = emptySlot()
@@ -213,11 +346,19 @@ local function throwBrew(slot)
     return thrown, failure
 end
 
-function robotUtil.prepare(beeName, block)
+function robotUtil.prepare(beeName, block, ...)
     if not atHome then
         return false, nil, false, "机器人尚未复位。"
     end
-    local brew = settings.useME and (settings.brews or {})[beeName]
+    local useME = bindings and bindings.useME or (not bindings and settings.useME)
+    local brew, brewCondition
+    if useME then
+        if bindings then
+            brew, brewCondition = chooseBrew({...})
+        else
+            brew = (settings.brews or {})[beeName]
+        end
+    end
     if not brew and not block then
         return true, nil, false
     end
@@ -234,7 +375,7 @@ function robotUtil.prepare(beeName, block)
     local blockSlot, brewSlot, reason
     if block then
         blockSlot = selectBlock(block)
-        if not blockSlot and settings.useME then
+        if not blockSlot and useME then
             blockSlot, reason = takeBlockFromME(block, deadline)
         end
         if not blockSlot then
@@ -242,7 +383,7 @@ function robotUtil.prepare(beeName, block)
         end
     end
     if brew then
-        brewSlot, reason = takeBrewFromME(brew.slot, brew.label, deadline)
+        brewSlot, reason = takeBrewFromME(brew.slot, brew.label, deadline, brew.hash)
         if not brewSlot then
             return false, nil, false, reason
         end
@@ -263,7 +404,7 @@ function robotUtil.prepare(beeName, block)
             return false, nil, false, reason
         end
         os.sleep(brew.settleSeconds or 2)
-        handledCondition = brew.condition
+        handledCondition = brewCondition or brew.condition
     end
     if blockSlot then
         robot.select(blockSlot)

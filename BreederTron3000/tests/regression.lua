@@ -448,6 +448,34 @@ local function testBreeding()
     waitForBeeCycle(side, {canBreed = function() error("known max tolerance should skip climate rescue") end},
         {useAcclimatiser = true}, nil, true)
     assert(pulses == 1)
+
+    local handOff = upvalue(util.breed, "handOffBreeding")
+    transposer.transferItem = originalTransfer
+    local manualPrincess, manualDrone = bee("Princess", 3), bee("Drone", 3)
+    local templateReserve = bee("Drone", 8)
+    inventories.storage = {[1] = parentPrincess, [2] = parentDrone, [16] = templateReserve}
+    inventories.output, inventories.scanner = {}, {}
+    local confirmations = 0
+    env.io = {read = function()
+        confirmations = confirmations + 1
+        assert(confirmations <= 3)
+        if confirmations == 1 then
+            assert(inventories.output[1] == parentPrincess and inventories.output[2] == parentDrone)
+            inventories.output = {}
+        elseif confirmations == 2 then
+            inventories.output[1] = manualPrincess
+            inventories.output[2] = bee("Drone", 3)
+            inventories.output[2].individual.active = nil
+        else
+            assert(inventories.output[1] == manualPrincess and inventories.scanner[1])
+            inventories.output[2], inventories.scanner[1] = manualDrone, nil
+        end
+        return "ok"
+    end}
+    assert(handOff("target", side, 1, 2))
+    assert(confirmations == 3 and not next(inventories.output))
+    assert(inventories.storage[1] == manualPrincess and inventories.storage[2] == manualDrone
+        and inventories.storage[16] == templateReserve)
 end
 
 local function testBatchImprint()
@@ -553,7 +581,7 @@ local function testRobotPreparation()
     }
     local modules = {
         component = component, robot = robot,
-        filesystem = {exists = function() return true end},
+        filesystem = {exists = function(path) return path == "/home/robotConfig.lua" end},
         computer = {uptime = function() return now end},
     }
     local settings = {useME = true,
@@ -602,6 +630,29 @@ local function testRobotPreparation()
     settings.useME = false
     assert(util.prepare("target", "Stone"))
     assert(table.concat(operations, ",") == "break,place")
+
+    component.database, component.upgrade_me = database, me
+    database.computeHash = function(slot) return tostring(slot) end
+    brew.name = "witchery:brewbottle"
+    local answers = {"y", "2", "y", "", "", "", ""}
+    local saved
+    modules.serialization = {serialize = function(value)
+        assert(value.useME and value.slots[1].slot == 2 and value.slots[1].hash == "2")
+        return "{}"
+    end}
+    env.io = {read = function() return table.remove(answers, 1) end,
+        open = function(path)
+            assert(path == "/home/robotBiomes.lua")
+            return {write = function(_, content) saved = content; return true end, close = function() end}
+        end}
+    canReturn, home, front, cargo, operations = true, true, false, {}, {}
+    util.configure()
+    assert(saved and #answers == 0)
+    assert(util.prepare("unknown", nil, "Occurs within a River biome."))
+    assert(#operations == 0)
+    ok, condition = util.prepare("unknown", nil, "Occurs within a Plains biome.", "Requires temperature between Hot and Hellish.")
+    assert(ok and condition == "Occurs within a Plains biome.\nRequires temperature between Hot and Hellish.")
+    assert(table.concat(operations, ",") == "forward,throw,back")
 end
 
 local function testInstaller()

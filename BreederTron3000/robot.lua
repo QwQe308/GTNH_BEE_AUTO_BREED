@@ -3,6 +3,9 @@ local event = require("event")
 local robot = component.robot
 local modem = component.modem
 local robotUtil = require("lib.robotUtil")
+if (...) == "--configure" then
+    return robotUtil.configure()
+end
 if robot == nil then
     print("当前设备不是机器人，程序终止。")
     os.exit()
@@ -19,7 +22,8 @@ modem.open(robotUtil.port)
 print("已打开端口 " .. robotUtil.port)
 while true do
     print("正在等待消息……")
-    local _, receiver, sender, port, _, command, id, argument, block = event.pull("modem_message")
+    local message = table.pack(event.pull("modem_message"))
+    local _, receiver, sender, port, _, command, id, argument, block = table.unpack(message, 1, 9)
     if receiver == modem.address and port == robotUtil.port and type(id) == "string" then
         if command == "check" then
             modem.send(sender, robotUtil.computerPort, command, id, robotUtil.check())
@@ -31,7 +35,8 @@ while true do
             end
             modem.send(sender, robotUtil.computerPort, command, id, ok and placed)
         elseif command == "prepare" and type(argument) == "string" and argument ~= "" and type(block) == "string" then
-            local ok, success, condition, placed, reason = pcall(robotUtil.prepare, argument, block ~= "" and block or nil)
+            local ok, success, condition, placed, reason = pcall(robotUtil.prepare, argument, block ~= "" and block or nil,
+                table.unpack(message, 10, message.n))
             if not ok then
                 reason = tostring(success)
                 success = false

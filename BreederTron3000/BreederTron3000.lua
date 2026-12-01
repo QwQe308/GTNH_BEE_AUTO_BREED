@@ -255,11 +255,7 @@ if programMode == "breed" then
                         print("存储箱缺少 " .. beeName .. " 的公主蜂或雄蜂，育种计划尚未完成。")
                         return
                     end
-                    if reason == "skipped" then
-                        breedingChain[beeName] = nil
-                        bredBee = true
-                        goto continuePlan
-                    elseif not success then
+                    if not success then
                         print("育种未完成，已停止推进计划。")
                         return
                     end
@@ -284,7 +280,6 @@ if programMode == "breed" then
                     bredBee = true
                     print("更新蜜蜂列表...")
                     beeCount = util.listBeesInStorage(sideConfig)
-                    ::continuePlan::
                 end
             end
         end
