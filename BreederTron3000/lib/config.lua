@@ -95,7 +95,6 @@ config.blockBreakerRedstoneInterval = 0.2
 config.imprintToleranceCycleLimit = 32
 config.breedingRetryLimit = 3
 config.offspringScanTimeout = 120 -- Seconds without new readable offspring in the output chest.
-config.imprintToleranceAdjustmentLimit = 3 -- Per trait if the queen still cannot tolerate the configured climate.
 
 -- With mutatron and imprinter, when we get a bee that has a gene in this list, 
 -- we immediately send it to the imprinter

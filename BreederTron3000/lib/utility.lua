@@ -2222,50 +2222,13 @@ function utility.getOrCreateAcclimatiserConfig()
 
     newConfig.useAcclimatiser = getUseAcclimatiser()
 
-    print("请查看蜂箱所处环境的湿度和温度，再输入对应的数字。")
-    -- humidity
-    local function getHumidity()
-        local answer = nil
-        while answer == nil do
-            print("请选择蜂箱环境湿度：")
-            print("干燥：-1")
-            print("普通：0")
-            print("潮湿：1")
-            answer = tonumber(assert(io.read(), "输入已结束，未保存配置。"))
-            if not answer or answer % 1 ~= 0 or answer < -1 or answer > 1 then
-                print("输入无效。")
-                answer = nil
-            end
-        end
-        return answer
-    end
-    
-    local function getTemperature()
-        local answer = nil
-        while answer == nil do
-            print("请选择蜂箱环境温度：")
-            print("冰冷：-2")
-            print("寒冷：-1")
-            print("无：0")
-            print("普通：0")
-            print("温暖：1")
-            print("炎热：2")
-            print("地狱：3")
-            answer = tonumber(assert(io.read(), "输入已结束，未保存配置。"))
-            if not answer or answer % 1 ~= 0 or answer < -2 or answer > 3 then
-                print("输入无效。")
-                answer = nil
-            end
-        end
-        return answer
-    end
-
     local function getTimeout()
         local answer = nil
         while answer == nil do
             print("请输入适应性调整器的超时秒数：")
-            print("超时后将拆除调整器以取回蜂后。")
-            answer = tonumber(assert(io.read(), "输入已结束，未保存配置。"))
+            print("超时后将拆除调整器以取回蜜蜂。")
+            local input = assert(io.read(), "输入已结束，未保存配置。")
+            answer = tonumber(input)
             if not answer or answer % 1 ~= 0 or answer < 0 then
                 print("输入无效。")
                 answer = nil
@@ -2274,16 +2237,12 @@ function utility.getOrCreateAcclimatiserConfig()
         return answer
     end
 
-    newConfig.humidity = getHumidity()
-    newConfig.temperature = getTemperature()
     newConfig.timeout = getTimeout()
 
     print("正在创建 acclimatiserConfig.lua……")
     local file = filesystem.open("/home/acclimatiserConfig.lua", "w")
     file:write("local acclimatiserConfig = {\n")
     file:write(string.format("[\"%s\"] = %s, \n", "useAcclimatiser", newConfig.useAcclimatiser))
-    file:write(string.format("[\"%s\"] = %d, \n", "temperature", newConfig.temperature))
-    file:write(string.format("[\"%s\"] = %d, \n", "humidity", newConfig.humidity))
     file:write(string.format("[\"%s\"] = %d, \n", "timeout", newConfig.timeout))
     file:write("}\n")
     file:write("return acclimatiserConfig")
@@ -2308,59 +2267,6 @@ function utility.isBeeSpeciesBlacklistedInMutatron(beeName)
     }
 
     return blacklist[beeName] or false
-end
-
---- Get the humidity and temperature range of the queen bee
---- @param queen table The queen object
---- @return table|nil humidityRange The humidity range, containing min and max fields
---- @return table|nil temperatureRange The temperature range, containing min and max fields
-function utility.getQueenHumidityAndTemperatureRange(queen)
-    if not queen.individual then
-        return nil, nil
-    end
-    queen = queen.individual
-    if not queen or not queen.active then
-        return nil, nil
-    end
-
-    local function parseTemperature(temperature)
-        local tempMap = {
-            ICY = -2,
-            COLD = -1,
-            NONE = 0,
-            NORMAL = 0,
-            WARM = 1,
-            HOT = 2,
-            HELLISH = 3
-        }
-        return tempMap[temperature:upper()] or 0
-    end
-
-    local function parseHumidity(humidity)
-        local humidityMap = {
-            ARID = -1,
-            NORMAL = 0,
-            DAMP = 1
-        }
-        return humidityMap[humidity:upper()] or 0
-    end
-
-    local humidityUp, humidityDown = parseTolerance(queen.active.humidityTolerance)
-    local temperatureUp, temperatureDown = parseTolerance(queen.active.temperatureTolerance)
-    local baseHumidity = parseHumidity(queen.active.species.humidity)
-    local baseTemperature = parseTemperature(queen.active.species.temperature)
-
-    local humidityRange = {
-        min = baseHumidity - humidityDown,
-        max = baseHumidity + humidityUp
-    }
-
-    local temperatureRange = {
-        min = baseTemperature - temperatureDown,
-        max = baseTemperature + temperatureUp
-    }
-
-    return humidityRange, temperatureRange
 end
 
 local function findRecoveredQueen(sideConfig, recovery)
@@ -2412,7 +2318,7 @@ local function findReturnedPrincess(sideConfig)
     end
 end
 
-local function waitForToleranceOutput(sideConfig, recovery, timeout, requireScanned)
+local function waitForToleranceOutput(sideConfig, recovery, timeout)
     local beeName = recovery and "蜂后" or "公主蜂"
     local elapsedSeconds = 0
     local recoveryDeadline = (timeout or 0) + config.offspringScanTimeout
@@ -2424,9 +2330,7 @@ local function waitForToleranceOutput(sideConfig, recovery, timeout, requireScan
         else
             slot = findReturnedPrincess(sideConfig)
         end
-        local bee = requireScanned and slot and transposer.getStackInSlot(sideConfig.output, slot)
-        local unreadable = requireScanned and slot and not (bee and bee.individual and bee.individual.active and bee.individual.inactive)
-        if slot and not pendingScan and not unreadable then
+        if slot and not pendingScan then
             return slot
         end
         if not slot and timeout and elapsedSeconds >= timeout then
@@ -2437,13 +2341,13 @@ local function waitForToleranceOutput(sideConfig, recovery, timeout, requireScan
             timeout = nil
         end
         if elapsedSeconds >= recoveryDeadline then
-            if not slot and not beeWarned and not requireScanned then
+            if not slot and not beeWarned then
                 print("未收到" .. beeName .. "，请检查拆除装置与输送，并把本轮" .. beeName .. "手动放回输出箱。")
                 beeWarned = true
             end
-            if (pendingScan or (requireScanned and (not slot or unreadable))) and not scanWarned then
+            if pendingScan and not scanWarned then
                 print(scanTimeoutMessage)
-                print("请将本轮已扫描的" .. beeName .. "及回收蜜蜂放回输出箱。")
+                print("请将随蜂后回收的蜜蜂扫描后放回输出箱。")
                 scanWarned = true
             end
         end
@@ -2475,23 +2379,6 @@ adjustStagedPrincess = function(sideConfig, acclimatiserConfig, missingTolerance
     print("已取回公主蜂并送入蜂箱配对。")
 end
 
-local function adjustQueenTolerance(sideConfig, acclimatiserConfig, machineSlot, machineName, isReady, recovery)
-    local pendingSlot = config.slot.scanner.ToBeAcc
-    local attempts = 0
-    while true do
-        local queen = transposer.getStackInSlot(sideConfig.scanner, pendingSlot)
-        if isReady(queen) then
-            return true
-        end
-        if attempts >= config.imprintToleranceAdjustmentLimit then
-            return false
-        end
-
-        runToleranceMachine(sideConfig, acclimatiserConfig, machineSlot, machineName, recovery)
-        attempts = attempts + 1
-    end
-end
-
 function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, excludedDroneSpecies, archiveStorage)
     if not IsBeeCycleStarted(sideConfig) or breeder.canBreed() then
         return
@@ -2510,25 +2397,10 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
     local queenSlot = waitForToleranceOutput(sideConfig, recovery)
     safeTransfer(sideConfig.output, sideConfig.scanner, 1, queenSlot, "output", "ToBeAcc", pendingSlot)
 
-    local bee = transposer.getStackInSlot(sideConfig.scanner, pendingSlot)
-    if not (bee.individual and bee.individual.active and bee.individual.inactive) then
-        print("蜂后尚未扫描，正在送往扫描仪。")
-        safeTransfer(sideConfig.scanner, sideConfig.scanner, 1, pendingSlot, "ToBeAcc", "scanner", 1)
-        queenSlot = waitForToleranceOutput(sideConfig, recovery, nil, true)
-        safeTransfer(sideConfig.output, sideConfig.scanner, 1, queenSlot, "output", "ToBeAcc", pendingSlot)
-    end
-    local temperatureOK = adjustQueenTolerance(sideConfig, acclimatiserConfig,
-        config.slot.scanner.TempAcc, "T+-Acc", function(queen)
-            local _, range = utility.getQueenHumidityAndTemperatureRange(queen)
-            assert(range ~= nil, "无法读取蜂后的温度耐受范围。")
-            return range.min <= acclimatiserConfig.temperature and acclimatiserConfig.temperature <= range.max
-        end, recovery)
-    local humidityOK = adjustQueenTolerance(sideConfig, acclimatiserConfig,
-        config.slot.scanner.HumAcc, "H+-Acc", function(queen)
-            local range = utility.getQueenHumidityAndTemperatureRange(queen)
-            assert(range ~= nil, "无法读取蜂后的湿度耐受范围。")
-            return range.min <= acclimatiserConfig.humidity and acclimatiserConfig.humidity <= range.max
-        end, recovery)
+    -- The hive reports whether it can breed, without distinguishing which climate trait blocks it.
+    local slots = config.slot.scanner
+    runToleranceMachine(sideConfig, acclimatiserConfig, slots.TempAcc, "T+-Acc", recovery)
+    runToleranceMachine(sideConfig, acclimatiserConfig, slots.HumAcc, "H+-Acc", recovery)
     local _, pendingScan = findRecoveredQueen(sideConfig, recovery)
     local deadline = computer.uptime() + config.offspringScanTimeout
     local warned = false
@@ -2562,9 +2434,6 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
             end
             if IsBeeCycleStarted(sideConfig) then
                 print("警告：蜂后调整耐受性后仍无法繁育，请检查蜂后和蜂箱环境。")
-                if not (temperatureOK and humidityOK) then
-                    print("蜂后未达到配置中的温湿度耐受要求，请检查蜂箱的实际温湿度。")
-                end
                 print("正在等待人工处理。请检查温湿度、所需花卉等繁育条件，并将蜂后留在蜂箱内。恢复繁育后将自动继续。")
                 waitingForPlayer = true
             end

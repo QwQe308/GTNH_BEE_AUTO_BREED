@@ -54,7 +54,6 @@ local function testBreeding()
     local cfg = {
         offspringScanTimeout = 2,
         imprintToleranceCycleLimit = 1,
-        imprintToleranceAdjustmentLimit = 0,
         port = 3001,
         robotPort = 3000,
         blockBreakerRedstoneInterval = 0.1,
@@ -76,6 +75,7 @@ local function testBreeding()
         messages = {{"modem_message", "computer", "other", 3001, 0, command, id, true}}
     end
     local modules = {
+        filesystem = {},
         event = {pull = function(timeout)
             local message = table.remove(messages, 1)
             if message then return table.unpack(message) end
@@ -161,6 +161,21 @@ local function testBreeding()
     assert(util.processBee("target", {getBeeParents = function() return {other, pair} end}) == pair)
 
     inventories.breeder[1] = bee("Queen", 1)
+    inventories.breeder[1].individual = {displayName = "target"}
+    local climateTransfers = {}
+    local originalClimateTransfer = transposer.transferItem
+    transposer.transferItem = function(from, to, amount, slot, dest)
+        if from == "scanner" and to == "scanner" then
+            assert(slot == cfg.slot.scanner.ToBeAcc)
+            assert(dest == cfg.slot.scanner.TempAcc or dest == cfg.slot.scanner.HumAcc)
+            local queen = assert(inventories.scanner[slot])
+            assert(not queen.individual.active and not inventories.output[1])
+            climateTransfers[#climateTransfers + 1] = dest
+            inventories.scanner[slot], inventories.output[1] = nil, queen
+            return amount
+        end
+        return originalClimateTransfer(from, to, amount, slot, dest)
+    end
     local log = {}
     local previousPrint = env.print
     env.print = function(message)
@@ -169,9 +184,7 @@ local function testBreeding()
     end
     local canBreed = false
     local polls = 0
-    util.getQueenHumidityAndTemperatureRange = function()
-        return {min = 0, max = 0}, {min = 0, max = 0}
-    end
+    local adjustmentSettings = {useAcclimatiser = true, timeout = 1}
     sleepAction = function(seconds)
         if seconds == 1 then
             assert(pulses == 1)
@@ -179,8 +192,10 @@ local function testBreeding()
             canBreed = polls == 3
         end
     end
-    assert(util.adjustToleranceIfNeeded({canBreed = function() return canBreed end}, side, {temperature = 1, humidity = 1}))
+    assert(util.adjustToleranceIfNeeded({canBreed = function() return canBreed end}, side, adjustmentSettings))
     assert(polls == 3 and pulses == 1 and inventories.breeder[1])
+    assert(climateTransfers[1] == cfg.slot.scanner.TempAcc and climateTransfers[2] == cfg.slot.scanner.HumAcc
+        and #climateTransfers == 2)
     assert(table.concat(log, "\n"):find("蜂后无法繁育", 1, true))
     local _, interventionWarnings = table.concat(log, "\n"):gsub("仍无法繁育", "")
     assert(interventionWarnings == 1)
@@ -197,6 +212,7 @@ local function testBreeding()
     assert(#log == 0, "a finished cycle should not be reported as blocked")
 
     inventories.breeder = {[1] = bee("Queen", 1)}
+    inventories.breeder[1].individual = {displayName = "target"}
     sleepAction = function(seconds)
         assert(seconds < 1, "a finished cycle should not wait for intervention")
     end
@@ -208,11 +224,40 @@ local function testBreeding()
         end
         return false
     end}
-    assert(util.adjustToleranceIfNeeded(apiary, side, {temperature = 1, humidity = 1}))
+    assert(util.adjustToleranceIfNeeded(apiary, side, adjustmentSettings))
     assert(climateChecks == 2 and pulses == 2)
+    assert(#climateTransfers == 4)
     assert(not table.concat(log, "\n"):find("仍无法繁育", 1, true))
     pulses = 1
     env.print = previousPrint
+    transposer.transferItem = originalClimateTransfer
+
+    local configPath = "/home/acclimatiserConfig.lua"
+    local oldSettings = {useAcclimatiser = true, timeout = 10, temperature = 1, humidity = -1}
+    modules.acclimatiserConfig = oldSettings
+    local configFs = modules.filesystem
+    configFs.exists = function(path)
+        assert(path == configPath)
+        return true
+    end
+    assert(util.getOrCreateAcclimatiserConfig() == oldSettings)
+
+    local inputs = {"y", "10"}
+    env.io = {read = function() return table.remove(inputs, 1) end}
+    configFs.exists = function() return false end
+    local configLines = {}
+    configFs.open = function(path, mode)
+        assert(path == configPath and mode == "w")
+        return {
+            write = function(_, line) configLines[#configLines + 1] = line end,
+            close = function() end
+        }
+    end
+    local newSettings = util.getOrCreateAcclimatiserConfig()
+    local written = assert(load(table.concat(configLines)))()
+    assert(newSettings.useAcclimatiser and newSettings.timeout == 10 and #inputs == 0)
+    assert(written.useAcclimatiser and written.timeout == 10 and not written.temperature and not written.humidity)
+    env.io = nil
 
     t = 0
     inventories.breeder, inventories.garbage, inventories.storage = {}, {}, {}
