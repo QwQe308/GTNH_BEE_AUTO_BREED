@@ -438,6 +438,35 @@ local function testBreeding()
     missing = missingTolerance(toleranceBee("Princess", 1, 0), toleranceBee("Drone", 1, 0))
     assert(not missing.temperatureTolerance and missing.humidityTolerance)
 
+    -- Repeated imprint selection must not reread nonmatching stacks from the component.
+    local originalGetStack = transposer.getStackInSlot
+    local storageReads = 0
+    transposer.getStackInSlot = function(which, slot)
+        if which == side.storage then storageReads = storageReads + 1 end
+        return originalGetStack(which, slot)
+    end
+    local indexStorage = upvalue(util.imprintFromTemplate, "indexStorage")
+    local tolerancePrincess = toleranceBee("Princess", 0, 0)
+    local toleranceDrone = toleranceBee("Drone", 0, 0)
+    local targetGenes = toleranceBee("Drone", 2, 2).individual.active
+    local inventory = {[16] = toleranceBee("Drone", 2, 2)}
+    for slot = 1, 10 do inventory[slot] = toleranceBee("Drone", 0, 0) end
+    inventories.storage = inventory
+    local choose = upvalue(util.imprintFromTemplate, "chooseToleranceDrone")
+    for _ = 1, 3 do
+        local index = indexStorage(16, inventory)
+        assert(not util.findImprintedStockDrone("target", side, targetGenes, tolerancePrincess, index))
+        assert(choose(side, tolerancePrincess, toleranceDrone, 1, "target", true, index) == side.output)
+    end
+    assert(storageReads == 3, "only the best tolerance candidate should get a fresh slot read")
+    inventory[11], inventory[12] = toleranceBee("Drone", 2, 2), toleranceBee("Drone", 2, 2)
+    local index = indexStorage(16, inventory)
+    assert(util.findImprintedStockDrone("target", side, targetGenes, tolerancePrincess, index) == 11)
+    assert(storageReads == 5, "the two matching stacks must be rechecked")
+    inventories.storage = {}
+    assert(not util.findImprintedStockDrone("target", side, targetGenes, tolerancePrincess, index))
+    transposer.getStackInSlot = originalGetStack
+
     local waitForMachineOutput = upvalue(util.breedByMutatron, "waitForMachineOutput")
     sleepAction = function()
         if t >= 5 then inventories.output[3] = drone end
