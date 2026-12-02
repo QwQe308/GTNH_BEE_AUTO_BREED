@@ -921,10 +921,14 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
         error("蜂箱里仍有上一轮的蜜蜂。请先收回公主蜂和雄蜂，再重新运行。", 0)
     end
     print("正在繁殖 " .. beeName .. " 的雄蜂，保证种群不会断代.")
+    local storage = archiveView(sideConfig, stock)
     local loadedPair = loadPopulationPair(sideConfig, sideConfig.storage, droneSlot, sideConfig.storage, princessSlot, missingTolerance)
+    storage.slots[droneSlot] = transposer.getStackInSlot(sideConfig.storage, droneSlot)
+    storage.slots[princessSlot] = transposer.getStackInSlot(sideConfig.storage, princessSlot)
     local stableParent = (not useAcclimatiser or countMaxTolerance(princess) == 4)
         and loadedPair and isMatchingPair(princess, drone, beeName) and princess
-    local stableStock = stableParent and countStockDrones(sideConfig, stableParent, beeName)
+    local stableStock = stableParent and countStockDrones(sideConfig, stableParent, beeName, nil,
+        indexStorage(storage.size, storage.slots))
     local bestTotal, stalled = stableStock or 0, 0
     while stalled < config.imprintToleranceCycleLimit do
         if missingTolerance then
@@ -932,7 +936,7 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
             missingTolerance = nil
         end
         local adjusted = waitForBeeCycle(sideConfig, breeder, acclimatiserConfig,
-            stableParent and countMaxTolerance(stableParent) == 4)
+            stableParent and countMaxTolerance(stableParent) == 4, nil, storage)
         if stableParent and not adjusted then
             local nextPrincess, nextDrone, droneCount = getStableBrood(sideConfig, stableParent, beeName)
             local total = stableStock + (droneCount or 0)
@@ -974,7 +978,8 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
                 end
             end
             assert(bestDroneOutput, "未找到繁育产出的雄蜂。")
-            total = total + countStockDrones(sideConfig, princess, beeName)
+            local roundStock = indexStorage(storage.size, storage.slots)
+            total = total + countStockDrones(sideConfig, princess, beeName, nil, roundStock)
             local done = total >= targetCount and (not useAcclimatiser or countMaxTolerance(princess) == 4)
             print("繁殖进度: " .. total .. "/" .. targetCount)
             if total > bestTotal and (not useAcclimatiser or countMaxTolerance(princess) == 4) then
@@ -984,16 +989,20 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
             end
             if not done and stalled < config.imprintToleranceCycleLimit then
                 local droneSide, nextDroneSlot, _, nextDrone = chooseToleranceDrone(
-                    sideConfig, princess, offspring[bestDroneOutput], bestDroneOutput, beeName, useAcclimatiser)
+                    sideConfig, princess, offspring[bestDroneOutput], bestDroneOutput, beeName, useAcclimatiser, roundStock)
                 missingTolerance = useAcclimatiser and getMissingTolerance(princess, nextDrone)
                 stableParent = (not useAcclimatiser or countMaxTolerance(princess) == 4)
                     and isMatchingPair(princess, nextDrone, beeName) and princess
                 if not loadPopulationPair(sideConfig, droneSide, nextDroneSlot, sideConfig.output, princessOutput, missingTolerance) then
                     stableParent = nil
                 end
+                if droneSide == sideConfig.storage then
+                    storage.slots[nextDroneSlot] = transposer.getStackInSlot(sideConfig.storage, nextDroneSlot)
+                end
             end
-            storeStableOffspring(sideConfig, offspring, stalled == config.imprintToleranceCycleLimit and bestDroneOutput or nil)
-            stableStock = not done and stableParent and countStockDrones(sideConfig, stableParent, beeName)
+            storeStableOffspring(sideConfig, offspring, stalled == config.imprintToleranceCycleLimit and bestDroneOutput or nil, storage)
+            stableStock = not done and stableParent and countStockDrones(sideConfig, stableParent, beeName, nil,
+                indexStorage(storage.size, storage.slots))
             if done then
                 print("扫描完成， " .. beeName .. " 种群的蜜蜂已被送回存储箱")
                 return true

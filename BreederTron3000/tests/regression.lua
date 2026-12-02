@@ -319,15 +319,27 @@ local function testBreeding()
     assert(not util.breed("target", pair, side))
 
     inventories.breeder, inventories.storage = {}, {[1] = bee("Princess", 1), [2] = bee("Drone", 1)}
-    local requested = false
+    assert(util.listBeesInStorage(side, true, true, true))
+    local fullStockReads = 0
+    local readStock = transposer.getStackInSlot
+    transposer.getStackInSlot = function(sideName, slot)
+        if sideName == side.storage and slot == 16 then fullStockReads = fullStockReads + 1 end
+        return readStock(sideName, slot)
+    end
+    local requested = 0
+    cfg.imprintToleranceCycleLimit = 2
     sleepAction = function()
-        if inventories.breeder[1] and inventories.breeder[2] and not requested then
-            requested = true
+        if inventories.breeder[1] and inventories.breeder[2] then
+            requested = requested + 1
             inventories.breeder[1], inventories.breeder[2] = nil, nil
             inventories.breeder[3], inventories.breeder[4] = bee("Princess", 1), bee("Drone", 2)
         end
     end
-    assert(not util.populateBee("target", side, 16) and requested)
+    assert(not util.populateBee("target", side, 16) and requested == 2)
+    assert(fullStockReads == 0, "population rounds should reuse the storage view after scanning")
+    assert(util.listBeesInStorage(side, true).target.Drone == 1 and fullStockReads == 1)
+    transposer.getStackInSlot = readStock
+    cfg.imprintToleranceCycleLimit = 1
     assert(util.findRobot() == "robot")
     local requestRobot = upvalue(util.findRobot, "requestRobot")
     assert(not requestRobot("robot", "place", "Block (A)-2"))
