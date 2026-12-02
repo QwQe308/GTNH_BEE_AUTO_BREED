@@ -1055,6 +1055,49 @@ local function testRobotPreparation()
     assert(not util.prepare("other", "Stone"))
     assert(front and #operations == 0)
 
+    local ic2Tin = {name = "IC2:blockMetal", damage = 1, label = "ic2.blockMetalTin", size = 1,
+        hasTag = false, oreNames = {"blockTin"}}
+    local gtTin = {name = "gregtech:gt.blockmetal", damage = 7, label = "锡块", size = 10,
+        hasTag = false, oreNames = {"blockTin"}}
+    local wrongTin = {name = "test:imitation", damage = 0, label = ic2Tin.label, size = 10,
+        hasTag = false, oreNames = {"blockCopper"}}
+    local requests = {}
+    me.getItemsInNetwork = function(filter)
+        assert(filter.hasTag == false and not filter.label)
+        return {wrongTin, ic2Tin, gtTin}
+    end
+    local oldRequest, oldPlace, oldSend = me.requestItems, robot.place, me.sendItems
+    me.requestItems = function(item)
+        requests[#requests + 1] = item.name
+        assert(item.size == 1 and not cargo[selected])
+        if item.name == ic2Tin.name then return 0 end
+        assert(item.name == gtTin.name and item.damage == gtTin.damage)
+        cargo[selected] = gtTin
+        return 1
+    end
+    robot.place = function()
+        assert(cargo[selected] == gtTin)
+        deployed, cargo[selected], front = gtTin, nil, true
+        return true
+    end
+    me.sendItems = function(count)
+        assert(count == 1 and cargo[selected] == gtTin)
+        cargo[selected] = nil
+        return 1
+    end
+    assert(select(3, util.inspect("Tin", ic2Tin.label)) == "ready" and #requests == 0)
+    assert(util.prepare("Tin", ic2Tin.label) and deployed == gtTin)
+    assert(table.concat(requests, ",") == ic2Tin.name .. "," .. gtTin.name)
+    assert(util.prepare("Tin", ic2Tin.label) and #requests == 2)
+    assert(util.returnSupplies() and not next(cargo) and not deployed)
+
+    settings.foundationOreNames = {["Custom tin"] = "blockTin"}
+    cargo[1] = gtTin
+    assert(select(3, util.inspect("Other bee", "Custom tin")) == "ready")
+    assert(util.prepare("Other bee", "Custom tin") and deployed == gtTin and #requests == 2)
+    deployed = nil
+    me.requestItems, robot.place, me.sendItems = oldRequest, oldPlace, oldSend
+
     operations, front = {}, true
     cargo[1] = block
     component.upgrade_me = nil

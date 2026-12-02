@@ -255,10 +255,30 @@ function robotUtil.check()
     return true, "inspect", true
 end
 
-local function selectBlock(block)
+-- Forestry exposes a label in the mutation description, even for ore dictionary conditions.
+local foundationOreNames = {
+    Tin = "blockTin",
+    Copper = "blockCopper",
+    Aluminium = "blockAluminium",
+}
+
+local function foundationOreName(beeName, block)
+    return (settings.foundationOreNames or {})[block] or foundationOreNames[beeName]
+end
+
+local function matchesFoundation(item, block, oreName)
+    if not item then return false end
+    if not oreName then return item.label == block end
+    for _, name in pairs(item.oreNames or {}) do
+        if name == oreName then return true end
+    end
+    return false
+end
+
+local function selectBlock(block, oreName)
     for slot = 1, robot.inventorySize() do
         local item = invControl.getStackInInternalSlot(slot)
-        if item and item.label == block then
+        if matchesFoundation(item, block, oreName) then
             return slot
         end
     end
@@ -406,30 +426,39 @@ function robotUtil.returnSupplies()
     return true
 end
 
-local function findMEBlock(me, label)
-    local item
-    for _, candidate in ipairs(me.getItemsInNetwork({label = label})) do
-        if candidate.label == label and type(candidate.name) == "string" and type(candidate.damage) == "number"
-            and candidate.hasTag == false and candidate.size > 0 then
-            if item and (item.name ~= candidate.name or item.damage ~= candidate.damage) then
+local function findMEBlocks(me, label, oreName)
+    local matches, hasOreNames = {}, false
+    -- The ME filter compares whole fields and cannot test membership in oreNames.
+    local filter = oreName and {hasTag = false} or {label = label}
+    for _, candidate in ipairs(me.getItemsInNetwork(filter)) do
+        hasOreNames = hasOreNames or type(candidate.oreNames) == "table"
+        if matchesFoundation(candidate, label, oreName) and type(candidate.name) == "string"
+            and type(candidate.damage) == "number" and candidate.hasTag == false
+            and type(candidate.size) == "number" and candidate.size > 0 then
+            local first = matches[1]
+            if not oreName and first and (first.name ~= candidate.name or first.damage ~= candidate.damage) then
                 return nil, "manual", "AE 中有多种同名基底，请将正确的方块放入机器人背包：" .. label
             end
-            item = candidate
+            matches[#matches + 1] = candidate
         end
     end
-    if not item then
-        return nil, "missing", "请手动制造基底并放入 AE：" .. label
+    if #matches == 0 then
+        local required = oreName and (label .. "（" .. oreName .. "）") or label
+        if oreName and not hasOreNames then
+            return nil, "missing", "AE 未返回匹配的矿物词典数据，请检查子网库存和 OC 的 insertIdsInConverters 设置：" .. required
+        end
+        return nil, "missing", "请手动制造基底并放入 AE：" .. required
     end
-    return item, "ready"
+    return matches, "ready"
 end
 
-local function takeBlockFromME(label)
+local function takeBlockFromME(label, oreName)
     local me, reason = getME()
     if not me then
         return nil, reason
     end
-    local item, status, why = findMEBlock(me, label)
-    if not item then
+    local matches, status, why = findMEBlocks(me, label, oreName)
+    if not matches then
         return nil, why, status
     end
     local slot = emptySlot()
@@ -437,9 +466,11 @@ local function takeBlockFromME(label)
         return nil, "机器人背包没有空槽。"
     end
     robot.select(slot)
-    if me.requestItems({name = item.name, damage = item.damage, size = 1}) == 1 then
-        borrowed[slot] = {item = invControl.getStackInInternalSlot(slot) or item, count = 1}
-        return slot
+    for _, item in ipairs(matches) do
+        if me.requestItems({name = item.name, damage = item.damage, size = 1}) == 1 then
+            borrowed[slot] = {item = invControl.getStackInInternalSlot(slot) or item, count = 1}
+            return slot
+        end
     end
     return nil, "AE 库存已变化，未能取到基底：" .. label, "missing"
 end
@@ -571,13 +602,14 @@ function robotUtil.inspect(beeName, block, ...)
     if not block then
         return true, coverage or "", "ready"
     end
-    if selectBlock(block) or (placedFoundation and placedFoundation.label == block and robot.detect()) then
+    local oreName = foundationOreName(beeName, block)
+    if selectBlock(block, oreName) or (matchesFoundation(placedFoundation, block, oreName) and robot.detect()) then
         return true, coverage or "", "ready"
     end
     if not me then
         return true, coverage or "", "manual", "请准备基底并放入机器人背包：" .. block
     end
-    local _, status, reason = findMEBlock(me, block)
+    local _, status, reason = findMEBlocks(me, block, oreName)
     return true, coverage or "", status, reason
 end
 
@@ -604,12 +636,13 @@ function robotUtil.prepare(beeName, block, ...)
 
     local deadline = computer.uptime() + craftTimeout
     local blockSlot, brewSlot, reason, blockStatus
-    local reuseFoundation = block and placedFoundation and placedFoundation.label == block and robot.detect()
+    local oreName = block and foundationOreName(beeName, block)
+    local reuseFoundation = block and matchesFoundation(placedFoundation, block, oreName) and robot.detect()
     if reuseFoundation and not brew then return true, nil, true end
     if block and not reuseFoundation then
-        blockSlot = selectBlock(block)
+        blockSlot = selectBlock(block, oreName)
         if not blockSlot and useME then
-            blockSlot, reason, blockStatus = takeBlockFromME(block)
+            blockSlot, reason, blockStatus = takeBlockFromME(block, oreName)
         end
         if not blockSlot then
             return false, nil, false, reason or ("机器人背包缺少基底：" .. block), blockStatus

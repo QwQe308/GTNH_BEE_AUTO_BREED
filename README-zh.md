@@ -82,7 +82,9 @@ wget -f https://gh-proxy.org/https://raw.githubusercontent.com/QwQe308/GTNH_BEE_
 
 #### 可选的 AE 取货与群系转换
 
-安装机器人程序时，设置会询问是否启用 AE。也可在机器人上运行 `robot --configure` 重新配置。基底取货只需要已绑定子网的 ME 升级。机器人优先使用背包中的基底，缺少时按显示名在 AE 查找普通方块。
+安装机器人程序时，设置会询问是否启用 AE。也可在机器人上运行 `robot --configure` 重新配置。基底取货只需要已绑定子网的 ME 升级。机器人优先使用背包中的基底，缺少时查询 AE 子网。Tin、Copper、Aluminium 的杂交基底按矿物词典的 `blockTin`、`blockCopper`、`blockAluminium` 匹配，可使用任何模组中登记为对应条目的普通方块。矿物词典匹配需要 OC 的 `insertIdsInConverters` 设置为 `true`，GTNH 2.9.0 默认启用。
+
+其他垫块默认按突变条件显示的名称匹配。若已通过 NEI 或模组源码确认某个条件接受矿物词典替代，可在机器人 `/home/robotConfig.lua` 的返回表中加入 `foundationOreNames = { ["条件中显示的方块名"] = "矿物词典条目" }`，再重启机器人程序。
 
 自动投药还需要数据库升级。设置时按提示把对应的喷溅版季节变迁之酿放入机器人背包第 1 槽，再输入 `y` 并确认。机器人会自动把样本复制到数据库空槽，药水仍留在背包，可取回后再换下一瓶。直接回车可跳过新群系或保留已有绑定，输入 `-` 可清除绑定。设置会保存到 `/home/robotBiomes.lua`。已有的具体群系绑定可以继续使用，旧版的通用温暖潮湿绑定需重新确认。
 
