@@ -843,11 +843,6 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
         print("留种公主蜂已被移走或尚未扫描。")
         return false
     end
-    local genes = princess.individual.active
-    if genes.fertility == 1 then
-        print("该蜂种的繁殖力为 1，无法补充雄蜂。")
-        return
-    end
     print(beeName .. " 种群的纯合子蜜蜂对已找到")
     local useAcclimatiser = stabiliseTolerance and breeder and acclimatiserConfig and acclimatiserConfig.useAcclimatiser
     local drone
@@ -859,6 +854,11 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
     if (not useAcclimatiser or countMaxTolerance(princess) == 4)
         and countStockDrones(sideConfig, princess, beeName, targetCount) >= targetCount then
         return true
+    end
+    local genes = princess.individual.active
+    if genes.fertility == 1 then
+        print("该蜂种的繁殖力为 1，无法补充雄蜂。")
+        return
     end
     local missingTolerance = useAcclimatiser and getMissingTolerance(princess, drone)
     if cycleIsDone(sideConfig) or transposer.getStackInSlot(sideConfig.breeder, 1) ~= nil
@@ -1153,7 +1153,7 @@ end
 
 function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig, restarts, manualOnly)
     print("正在尝试杂交 " .. beeName .. " 的蜜蜂.")
-    local basePrincessSlot, baseDroneSlot = utility.findPair(breedData, sideConfig)
+    local basePrincessSlot, baseDroneSlot = utility.findPair(breedData, sideConfig, acclimatiserConfig and acclimatiserConfig.useAcclimatiser)
     if basePrincessSlot == -1 or baseDroneSlot == -1 then
         print("找不到 " .. beeName .. " 蜂的亲本，停止育种。")
         return false
@@ -1335,7 +1335,12 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
                 if not utility.convertPrincess(basePrincessSpecies, sideConfig, nil, breeder, acclimatiserConfig) then
                     return false
                 end
-                utility.populateBee(basePrincessSpecies, sideConfig, 16, breeder, acclimatiserConfig)
+                local stabiliseTolerance = acclimatiserConfig and acclimatiserConfig.useAcclimatiser
+                local populated = utility.populateBee(basePrincessSpecies, sideConfig, 16, breeder, acclimatiserConfig, stabiliseTolerance)
+                if stabiliseTolerance and not populated then
+                    print("亲本的全 5 耐受培育尚未完成，停止重新杂交。")
+                    return false
+                end
                 return utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig, (restarts or 0) + 1, manualOnly)
             end
         end
@@ -1969,12 +1974,14 @@ function utility.findBeeWithType(targetName, targetType, sideConfig)
 end
 
 --Takes the table from getBeeParents() 
-function utility.findPair(pair, sideConfig)
+function utility.findPair(pair, sideConfig, preferMaxTolerance)
     local size = transposer.getInventorySize(sideConfig.storage)
     local princess1 = nil
     local princess2 = nil
     local drone1 = nil
     local drone2 = nil
+    local maxPrincess1, maxPrincess2, maxDrone1, maxDrone2
+    local fallbackPrincess, fallbackDrone
 
     for i=1,size do
         local item = transposer.getStackInSlot(sideConfig.storage,i)
@@ -1985,6 +1992,17 @@ function utility.findPair(pair, sideConfig)
             local uid = active and active.uid
             local first = species == pair.allele1.name and (not uid or not pair.allele1.uid or uid == pair.allele1.uid)
             local second = species == pair.allele2.name and (not uid or not pair.allele2.uid or uid == pair.allele2.uid)
+            local fullTolerance = preferMaxTolerance and individual and individual.active and individual.inactive
+                and countMaxTolerance(item) == 4
+            if fullTolerance then
+                if type == "Drone" then
+                    if first then maxDrone1 = i end
+                    if second then maxDrone2 = i end
+                elseif type == "Princess" then
+                    if first then maxPrincess1 = i end
+                    if second then maxPrincess2 = i end
+                end
+            end
             if type == "Drone" then
                 if first then
                     drone1 = i
@@ -2002,14 +2020,18 @@ function utility.findPair(pair, sideConfig)
                 end
             end
         end
-        if princess1 and drone2 then
-            return table.unpack({princess1, drone2})
-        end
-        if princess2 and drone1 then
-            return table.unpack({princess2, drone1})
+        if maxPrincess1 and maxDrone2 then return maxPrincess1, maxDrone2 end
+        if maxPrincess2 and maxDrone1 then return maxPrincess2, maxDrone1 end
+        if not fallbackPrincess then
+            if princess1 and drone2 then
+                fallbackPrincess, fallbackDrone = princess1, drone2
+            elseif princess2 and drone1 then
+                fallbackPrincess, fallbackDrone = princess2, drone1
+            end
+            if fallbackPrincess and not preferMaxTolerance then return fallbackPrincess, fallbackDrone end
         end
     end
-    return table.unpack({-1,-1})
+    return fallbackPrincess or -1, fallbackDrone or -1
 end
 
 function utility.findPairString(bee1, bee2, sideConfig)

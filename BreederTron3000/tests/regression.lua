@@ -438,6 +438,20 @@ local function testBreeding()
     missing = missingTolerance(toleranceBee("Princess", 1, 0), toleranceBee("Drone", 1, 0))
     assert(not missing.temperatureTolerance and missing.humidityTolerance)
 
+    local normalPrincess, normalDrone = toleranceBee("Princess", 0, 0), toleranceBee("Drone", 0, 0)
+    local fullPrincess, fullDrone = toleranceBee("Princess", 2, 2), toleranceBee("Drone", 2, 2)
+    for _, item in ipairs({normalDrone, fullDrone}) do
+        item.individual.displayName = "other"
+        item.individual.active.species = {name = "other"}
+        item.individual.inactive.species = item.individual.active.species
+    end
+    inventories.storage = {normalPrincess, normalDrone, fullPrincess, fullDrone}
+    local cross = {allele1 = {name = "target"}, allele2 = {name = "other"}}
+    local pSlot, dSlot = util.findPair(cross, side)
+    assert(pSlot == 1 and dSlot == 2)
+    pSlot, dSlot = util.findPair(cross, side, true)
+    assert(pSlot == 3 and dSlot == 4)
+
     -- Repeated imprint selection must not reread nonmatching stacks from the component.
     local originalGetStack = transposer.getStackInSlot
     local storageReads = 0
@@ -621,6 +635,7 @@ local function testBreeding()
         assert(name == "left" and layout == side and count == 16)
         replenished = replenished + 1
         inventories.storage[2] = right
+        return true
     end
     confirmations, generation, checks, t = 0, 1, 1, 0
     local originalSleepAction = sleepAction
@@ -660,18 +675,20 @@ local function testBatchImprint()
     local template = {individual = {active = {}}}
     local checked = {}
     local expectDeep = false
+    local failStock = false
     local operations = {}
     local acclimatiser = {useAcclimatiser = true}
     local util = {
         getOrCreateSideConfig = function() return {storage = 0, scanner = 1, output = 2, garbage = 3, apiaryBreaker = 0, acclimatiserBreaker = 1} end,
         checkOutputChest = function() return true end,
         getOrCreateAcclimatiserConfig = function() return acclimatiser end,
-        hasImprintedPair = function() return false end,
+        hasImprintedPair = function(name) return name == "template" end,
         findImprintedStockDrone = function() return nil end,
         populateBee = function(name, _, count, _, settings, stabiliseTolerance)
             assert(name == "other" and settings == acclimatiser)
             operations[#operations + 1] = count
-            assert((count == 16 and not stabiliseTolerance) or (count == 32 and stabiliseTolerance))
+            assert((count == 16 or count == 32) and stabiliseTolerance)
+            return not failStock
         end,
         getImprintTargetGenes = function(genes) return genes end,
         listBeesInStorage = function()
@@ -714,6 +731,9 @@ local function testBatchImprint()
         assert(checked.template == 1 and checked.other == 1)
         assert(table.concat(operations, ",") == "16,imprint,32")
     end
+    checked, operations, expectDeep, failStock = {}, {}, false, true
+    run("imprint")
+    assert(not next(checked) and #operations == 1 and operations[1] == 16)
 end
 
 local function testRobotPreparation()

@@ -181,20 +181,32 @@ local function needsImprintStock(name)
         and not util.findImprintedStockDrone(name, sideConfig, targetGenes)
 end
 
+local stabiliseTolerance = acclimatiserConfig and acclimatiserConfig.useAcclimatiser
+
+local function populateStock(name, count)
+    local populated = util.populateBee(name, sideConfig, count, breeder, acclimatiserConfig, stabiliseTolerance)
+    if stabiliseTolerance and not populated then
+        print("未完成 " .. name .. " 的全 5 耐受培育或留种补充，暂停后续育种。")
+        return false
+    end
+    return true
+end
+
 local function replenishStock()
     
     print("正在补充蜜蜂配对数量不足的情况...")
     for name,data in pairs(beeCount) do
         if (not imprintMode or targetBee == nil or name == targetBee) and data["Princess"] ~= nil and data["Drone"] ~= nil then
-            if data["Drone"] < 16 and (not imprintMode or needsImprintStock(name)) then
-                util.populateBee(name, sideConfig, 16, breeder, acclimatiserConfig)
+            if (stabiliseTolerance or data["Drone"] < 16) and (not imprintMode or needsImprintStock(name)) then
+                if not populateStock(name, 16) then return false end
             end
         end
     end
+    return true
 end
 
-if imprintMode then
-    replenishStock()
+if imprintMode and not replenishStock() then
+    return
 end
 
 if programMode == "breed" then
@@ -222,7 +234,7 @@ if programMode == "breed" then
     end
     print("正在扫描计划所需的库存蜜蜂……")
     beeCount = util.listBeesInStorage(sideConfig)
-    replenishStock()
+    if not replenishStock() then return end
 
     while breedingChain[targetBee] ~= nil do
         local bredBee = false
@@ -247,8 +259,8 @@ if programMode == "breed" then
                             end
                             parent = parent1
                         end
-                        if beeCount[parent].Drone < 32 then
-                            util.populateBee(parent, sideConfig, 16, breeder, acclimatiserConfig)
+                        if stabiliseTolerance or beeCount[parent].Drone < 32 then
+                            if not populateStock(parent, 16) then return end
                         end
 
                         if flags["mutatron"] then
@@ -285,10 +297,10 @@ if programMode == "breed" then
                             print("模板雄蜂用完了！请提供更多！")
                             os.sleep(5)
                         end
-                        util.populateBee(beeName, sideConfig, 8, breeder, acclimatiserConfig)
+                        if not populateStock(beeName, 8) then return end
                         util.imprintFromTemplate(beeName, sideConfig, nil, breeder, acclimatiserConfig, deepClean)
                     end
-                    util.populateBee(beeName, sideConfig, 32, breeder, acclimatiserConfig)
+                    if not populateStock(beeName, 32) then return end
                     breedingChain[beeName] = nil
                     bredBee = true
                     print("更新蜜蜂列表...")
@@ -323,7 +335,7 @@ elseif imprintMode then
             if not util.convertPrincess(targetBee, sideConfig, nil, breeder, acclimatiserConfig) then
                 return
             end
-            util.populateBee(targetBee, sideConfig, 8, breeder, acclimatiserConfig)
+            if not populateStock(targetBee, 8) then return end
         end
         imprintAndPopulate(targetBee)
     else
@@ -346,7 +358,7 @@ elseif imprintMode then
                 if not util.convertPrincess(name, sideConfig, nil, breeder, acclimatiserConfig) then
                     goto continue
                 end
-                util.populateBee(name, sideConfig, 8, breeder, acclimatiserConfig)
+                if not populateStock(name, 8) then return end
                 imprintAndPopulate(name)
             else
                 print(string.format("%s 蜜蜂已有模板基因，跳过压印。", name))
