@@ -147,7 +147,7 @@ end
 
 print("检查存储箱中的现有蜜蜂...")
 local imprintMode = programMode == "imprint"
-local beeCount, templateDrone = util.listBeesInStorage(sideConfig, imprintMode, programMode == "breed")
+local beeCount, templateDrone = util.listBeesInStorage(sideConfig, true, programMode == "breed", true)
 print(programMode == "breed" and "库存检查完成" or "扫描完成")
 if beeCount == nil then
     print("存储箱没有蜜蜂！终止程序！")
@@ -233,8 +233,9 @@ if programMode == "breed" then
         return
     end
     print("正在扫描计划所需的库存蜜蜂……")
-    beeCount = util.listBeesInStorage(sideConfig)
+    beeCount = util.listBeesInStorage(sideConfig, true)
     if not replenishStock() then return end
+    beeCount = util.listBeesInStorage(sideConfig, true, true)
 
     while breedingChain[targetBee] ~= nil do
         local bredBee = false
@@ -272,9 +273,9 @@ if programMode == "breed" then
                             break
                         end
                         print("诱变失败，正在重新检查亲本库存。")
-                        beeCount = util.listBeesInStorage(sideConfig)
+                        beeCount = util.listBeesInStorage(sideConfig, true)
                     end
-                    beeCount = util.listBeesInStorage(sideConfig)
+                    beeCount = util.listBeesInStorage(sideConfig, true)
                     local result = beeCount[beeName]
                     if not (result and result.Princess and result.Drone) then
                         print("存储箱缺少 " .. beeName .. " 的公主蜂或雄蜂，育种计划尚未完成。")
@@ -291,6 +292,7 @@ if programMode == "breed" then
                                 print("你的 " .. beeName .. " 蜜蜂已准备就绪！完成你的任务，将蜜蜂放回后输入ok继续！")
                                 ans = io.read()
                             end
+                        beeCount = util.listBeesInStorage(sideConfig, true, nil, true)
                     end
                     if hasTemplates and (not (beeName == targetBee and flags["noFinalImprint"] == true) and not (beeName ~= targetBee and flags["onlyFinalImprint"] == true)) then
                         while (transposer.getStackInSlot(sideConfig.storage, storageSize) == nil) do
@@ -304,7 +306,7 @@ if programMode == "breed" then
                     breedingChain[beeName] = nil
                     bredBee = true
                     print("更新蜜蜂列表...")
-                    beeCount = util.listBeesInStorage(sideConfig)
+                    beeCount = util.listBeesInStorage(sideConfig, true)
                 end
             end
         end
@@ -398,7 +400,7 @@ elseif programMode == "convert" then
             util.populateBee(targetBee, sideConfig, 16, breeder, acclimatiserConfig)
         end
         print("正在更新蜜蜂数量……")
-        beeCount = util.listBeesInStorage(sideConfig)
+        beeCount = util.listBeesInStorage(sideConfig, true)
     end
 else
     printUsage()

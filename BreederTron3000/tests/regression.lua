@@ -153,6 +153,19 @@ local function testBreeding()
     inventories.storage[1] = bee("Princess", 1)
     inventories.storage[2] = bee("Drone", 1, 6)
     assert(util.listBeesInStorage(side, true))
+    do
+        local getStack, transfer = transposer.getStackInSlot, transposer.transferItem
+        transposer.getStackInSlot = function() error("sufficient stock should use the existing snapshot") end
+        assert(util.populateBee("target", side, 6))
+        assert(util.populateBee("target", side, 6))
+        assert(util.listBeesInStorage(side, true).target.Drone == 6)
+        transposer.getStackInSlot = getStack
+        local move = upvalue(upvalue(util.convertPrincess, "safeTransfer"), "transferItem")
+        assert(move(side.storage, side.garbage, 1, 2) == 1)
+        assert(not util.listBeesInStorage(side, true).target.Drone)
+        assert(transfer(side.garbage, side.storage, 1, 1, 2) == 1)
+        assert(util.listBeesInStorage(side, true, true, true).target.Drone == 6)
+    end
     local target = inventories.storage[1].individual.active
     assert(util.hasImprintedPair("target", side, target))
     inventories.storage[2] = bee("Drone", 2, 6)
