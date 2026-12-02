@@ -123,6 +123,12 @@ local function testBreeding()
         inventories.breeder[slot].individual.active = nil
     end
     inputBlocked = true
+    local originalOutputRead = transposer.getStackInSlot
+    local fullOutputReads = 0
+    transposer.getStackInSlot = function(sideName, slot)
+        if sideName == side.output and slot == 6 then fullOutputReads = fullOutputReads + 1 end
+        return originalOutputRead(sideName, slot)
+    end
     sleepAction = function(seconds)
         if t >= 3 and t < 5 then
             assert(warnings == 1)
@@ -130,12 +136,14 @@ local function testBreeding()
         elseif t >= 6 then
             assert(warnings == 2 and seconds == 1)
             inventories.output[1] = bee("Princess", 1)
-            inventories.output[2] = bee("Drone", 1, 2)
+            inventories.output[9] = bee("Drone", 1, 2)
         end
     end
     local collect = upvalue(util.populateBee, "getScannedOffspring")
     local offspring = collect(side)
-    assert(offspring[1] and offspring[2].size == 2 and warnings == 2)
+    assert(offspring[1] and offspring[9].size == 2 and warnings == 2)
+    assert(fullOutputReads <= 8, "waiting for scans should throttle whole output inventory reads")
+    transposer.getStackInSlot = originalOutputRead
     assert(inventories.breeder[6] == leftoverComb, "blocked debris prevented collecting offspring")
     inventories.breeder[6] = nil
     garbageBlocked = false
@@ -265,8 +273,19 @@ local function testBreeding()
     original.individual.displayName = "other"
     inventories.storage[1] = original
     inventories.storage[2], inventories.storage[4] = bee("Drone", 1), bee("Drone", 2)
+    local wrongSpecies = bee("Drone", 1)
+    wrongSpecies.individual.active.species.uid = "other-target-uid"
+    inventories.storage[3], inventories.storage[160] = wrongSpecies, bee("Drone", 1)
+    local oldSize, oldRead, oldTransfer = transposer.getInventorySize, transposer.getStackInSlot, transposer.transferItem
+    local storageReads = 0
+    transposer.getInventorySize = function(sideName) return sideName == side.storage and 160 or oldSize(sideName) end
+    transposer.getStackInSlot = function(sideName, slot)
+        if sideName == side.storage then storageReads = storageReads + 1 end
+        return oldRead(sideName, slot)
+    end
     local generation = 0
-    sleepAction = function()
+    transposer.transferItem = function(from, to, amount, slot, dest)
+        local moved = oldTransfer(from, to, amount, slot, dest)
         if inventories.breeder[1] and inventories.breeder[2] then
             generation = generation + 1
             inventories.breeder[1], inventories.breeder[2] = nil, nil
@@ -275,10 +294,15 @@ local function testBreeding()
                 inventories.breeder[3].individual.active = nil
             end
         end
+        return moved
     end
+    sleepAction = function() error("an already finished conversion should not wait") end
     assert(util.convertPrincess("target", side, 2))
     assert(generation == 2 and inventories.storage[1].individual.displayName == "target")
     assert(not inventories.storage[2] and not inventories.storage[4])
+    assert(inventories.storage[3] == wrongSpecies and inventories.storage[160])
+    assert(storageReads <= 165, "conversion should read the large inventory only once")
+    transposer.getInventorySize, transposer.getStackInSlot, transposer.transferItem = oldSize, oldRead, oldTransfer
     assert(not util.breed("target", pair, side))
 
     inventories.breeder, inventories.storage = {}, {[1] = bee("Princess", 1), [2] = bee("Drone", 1)}

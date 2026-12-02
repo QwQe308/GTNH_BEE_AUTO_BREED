@@ -302,33 +302,41 @@ end
 --Assumes bee is scanned (Only scanned bees expose genes)
 local waitForBeeCycle
 
-local function findConversionDrones(sideConfig, beeName, targetSpecies)
-    local firstSlot, total = nil, 0
-    local size = transposer.getInventorySize(sideConfig.storage)
-    for slot = 1, size - 1 do
-        local bee = transposer.getStackInSlot(sideConfig.storage, slot)
-        local _, kind = utility.getItemName(bee)
-        if kind == "Drone" and utility.getBeePureness(beeName, bee) == 2 then
-            local species = bee.individual.active.species
-            local uid = targetSpecies and targetSpecies.uid or species.uid
-            if not uid or (species.uid == uid and bee.individual.inactive.species.uid == uid) then
-                firstSlot = firstSlot or slot
-                targetSpecies = targetSpecies or species
-                total = total + bee.size
-            end
+local function getConversionDroneSpecies(bee, beeName, targetSpecies)
+    local _, kind = utility.getItemName(bee)
+    if kind == "Drone" then
+        local active = bee.individual.active
+        local species = active and active.species
+        local uid = targetSpecies and targetSpecies.uid or (species and species.uid)
+        if species and utility.getBeePureness(beeName, bee, uid) == 2 then
+            return species
         end
     end
-    return firstSlot, total, targetSpecies
+end
+
+local function findConversionDrones(storage, size, beeName, targetSpecies)
+    local candidates, total = {}, 0
+    for slot = 1, size - 1 do
+        local bee = storage[slot]
+        local species = getConversionDroneSpecies(bee, beeName, targetSpecies)
+        if species then
+            candidates[#candidates + 1] = slot
+            targetSpecies = targetSpecies or species
+            total = total + bee.size
+        end
+    end
+    return candidates, total, targetSpecies
 end
 
 function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclimatiserConfig)
     print("正在将公主蜂转换为 " .. beeName)
     local princess = transposer.getStackInSlot(sideConfig.breeder, 1)
+    local storageSize = transposer.getInventorySize(sideConfig.storage)
+    local storage = readStorage(sideConfig.storage, storageSize)
     local princessSlot
     if not princess then
-        local size = transposer.getInventorySize(sideConfig.storage)
-        for slot = 1, size do
-            local bee = transposer.getStackInSlot(sideConfig.storage, slot)
+        for slot = 1, storageSize do
+            local bee = storage[slot]
             local species, kind = utility.getItemName(bee)
             if kind == "Princess" and species ~= beeName then
                 princess, princessSlot = bee, slot
@@ -342,7 +350,26 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
     end
 
     droneReq = droneReq or config.convertDroneReq
-    local droneSlot, total, targetSpecies = findConversionDrones(sideConfig, beeName)
+    local candidates, total, targetSpecies = findConversionDrones(storage, storageSize, beeName)
+    storage = nil
+    local candidateIndex = 1
+    local function nextDroneSlot()
+        while candidates[candidateIndex] do
+            local slot = candidates[candidateIndex]
+            local bee = transposer.getStackInSlot(sideConfig.storage, slot)
+            if getConversionDroneSpecies(bee, beeName, targetSpecies) then
+                return slot
+            end
+            candidateIndex = candidateIndex + 1
+        end
+    end
+    local function refreshDroneSlot()
+        local size = transposer.getInventorySize(sideConfig.storage)
+        candidates = findConversionDrones(readStorage(sideConfig.storage, size), size, beeName, targetSpecies)
+        candidateIndex = 1
+        return nextDroneSlot()
+    end
+    local droneSlot = nextDroneSlot()
     if not droneSlot or total < droneReq then
         print(string.format("找不到雄蜂，或雄蜂数量不足（需要 %d 只）。停止转换。", droneReq))
         return false
@@ -351,7 +378,7 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
     local princessName = utility.getItemName(princess)
     print("正在将 " .. princessName .. " 公主蜂转换为 " .. beeName)
     safeTransfer(sideConfig.storage, sideConfig.breeder, 1, droneSlot, "storage", "breeder", 2)
-    if not transposer.getStackInSlot(sideConfig.breeder, 2) and not IsBeeCycleStarted(sideConfig) then
+    if not transposer.getStackInSlot(sideConfig.breeder, 2) and not IsBeeCycleStarted(sideConfig) and not cycleIsDone(sideConfig) then
         print("雄蜂未进入蜂箱，停止转换。")
         return false
     end
@@ -376,24 +403,24 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
                 return true
             end
             print("被转换的公主蜂还不是纯合子，继续压印基因")
-            droneSlot = findConversionDrones(sideConfig, beeName, targetSpecies)
-            while not droneSlot do
+            droneSlot = nextDroneSlot() or refreshDroneSlot()
+            if not droneSlot then
                 print("转换用的雄蜂已用完。请将同种的已扫描纯种雄蜂补入存储箱。公主蜂保留在输出箱。")
                 repeat
                     os.sleep(5)
-                    droneSlot = findConversionDrones(sideConfig, beeName, targetSpecies)
+                    droneSlot = refreshDroneSlot()
                 until droneSlot
             end
             safeTransfer(sideConfig.output, sideConfig.breeder, 1, slot, "output", "breeder", 1)
             while true do
                 safeTransfer(sideConfig.storage, sideConfig.breeder, 1, droneSlot, "storage", "breeder", 2)
-                if transposer.getStackInSlot(sideConfig.breeder, 2) or IsBeeCycleStarted(sideConfig) then
+                if transposer.getStackInSlot(sideConfig.breeder, 2) or IsBeeCycleStarted(sideConfig) or cycleIsDone(sideConfig) then
                     break
                 end
                 print("雄蜂未进入蜂箱，请将转换用的雄蜂放回存储箱。")
                 repeat
                     os.sleep(5)
-                    droneSlot = findConversionDrones(sideConfig, beeName, targetSpecies)
+                    droneSlot = nextDroneSlot() or refreshDroneSlot()
                 until droneSlot
             end
         end
@@ -652,32 +679,30 @@ local function getScannedOffspring(sideConfig, fromManualOutput)
 
     local lastProgress = computer.uptime()
     local nextReport = lastProgress + 5
-    local nextDirectRead = lastProgress
+    local nextFullRead = lastProgress
     local nextFullDirectRead = nextReport
     local lastCount = 0
     local warned = false
+    local regularSlots = math.min(outputSize, 5)
     while true do
-        local offspring, scanned, returned = readScanResults(sideConfig.output, outputSize)
+        local offspring, scanned, returned = readScanResults(sideConfig.output, regularSlots, true)
         if scanned.Princess >= expected.Princess and scanned.Drone >= expected.Drone then
             return offspring
         end
         local now = computer.uptime()
-        if transposer.getAllStacks and outputSize <= 108 and now >= nextDirectRead then
-            local regularSlots = math.min(outputSize, 5)
-            local directOffspring, directScanned, directReturned = readScanResults(sideConfig.output, regularSlots, true)
-            if directScanned.Princess >= expected.Princess and directScanned.Drone >= expected.Drone then
-                return directOffspring
+        if regularSlots < outputSize and now >= nextFullRead then
+            local direct = now >= nextFullDirectRead
+            local allOffspring, allScanned, allReturned = readScanResults(sideConfig.output, outputSize, direct)
+            if allScanned.Princess >= expected.Princess and allScanned.Drone >= expected.Drone then
+                return allOffspring
             end
-            if regularSlots == outputSize then
-                scanned, returned = directScanned, directReturned
-            elseif now >= nextFullDirectRead then
-                offspring, scanned, returned = readScanResults(sideConfig.output, outputSize, true)
-                if scanned.Princess >= expected.Princess and scanned.Drone >= expected.Drone then
-                    return offspring
-                end
+            if allScanned.Princess + allScanned.Drone >= scanned.Princess + scanned.Drone then
+                scanned, returned = allScanned, allReturned
+            end
+            if direct then
                 nextFullDirectRead = computer.uptime() + 5
             end
-            nextDirectRead = computer.uptime() + 0.5
+            nextFullRead = computer.uptime() + 0.5
         end
         local count = math.min(scanned.Princess, expected.Princess) + math.min(scanned.Drone, expected.Drone)
         if count > lastCount then
@@ -1914,9 +1939,10 @@ end
 
 local function findReserve(sideConfig, minimum, scoreBee)
     local size = transposer.getInventorySize(sideConfig.garbage)
+    local inventory = readStorage(sideConfig.garbage, size)
     local bestScore, bestSlot = minimum, nil
     for slot = 1, size do
-        local bee = transposer.getStackInSlot(sideConfig.garbage, slot)
+        local bee = inventory[slot]
         local _, kind = utility.getItemName(bee)
         if kind == "Drone" and bee.individual.active and bee.individual.inactive then
             local score = scoreBee(bee)
@@ -1993,6 +2019,7 @@ end
 --Takes the table from getBeeParents() 
 function utility.findPair(pair, sideConfig, preferMaxTolerance)
     local size = transposer.getInventorySize(sideConfig.storage)
+    local stock = preferMaxTolerance and transposer.getAllStacks and size <= 108 and readStorage(sideConfig.storage, size)
     local princess1 = nil
     local princess2 = nil
     local drone1 = nil
@@ -2001,7 +2028,16 @@ function utility.findPair(pair, sideConfig, preferMaxTolerance)
     local fallbackPrincess, fallbackDrone
 
     for i=1,size do
-        local item = transposer.getStackInSlot(sideConfig.storage,i)
+        local item
+        if stock then
+            item = stock[i]
+            local name = utility.getItemName(item)
+            if name == pair.allele1.name or name == pair.allele2.name then
+                item = transposer.getStackInSlot(sideConfig.storage, i)
+            end
+        else
+            item = transposer.getStackInSlot(sideConfig.storage, i)
+        end
         if item ~= nil then
             local species, type = utility.getItemName(item)
             local individual = item.individual
@@ -2009,7 +2045,7 @@ function utility.findPair(pair, sideConfig, preferMaxTolerance)
             local uid = active and active.uid
             local first = species == pair.allele1.name and (not uid or not pair.allele1.uid or uid == pair.allele1.uid)
             local second = species == pair.allele2.name and (not uid or not pair.allele2.uid or uid == pair.allele2.uid)
-            local fullTolerance = preferMaxTolerance and individual and individual.active and individual.inactive
+            local fullTolerance = preferMaxTolerance and (first or second) and individual and individual.active and individual.inactive
                 and countMaxTolerance(item) == 4
             if fullTolerance then
                 if type == "Drone" then
