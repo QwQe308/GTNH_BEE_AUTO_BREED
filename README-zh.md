@@ -82,9 +82,9 @@ wget -f https://gh-proxy.org/https://raw.githubusercontent.com/QwQe308/GTNH_BEE_
 
 #### 可选的 AE 取货与群系转换
 
-安装机器人程序时，设置会询问是否启用 AE。也可在机器人上运行 `robot --configure` 重新配置。基底取货只需要已绑定子网的 ME 升级。机器人优先使用背包中的基底，缺少时查询 AE 子网。Tin、Copper、Aluminium 的杂交基底按矿物词典的 `blockTin`、`blockCopper`、`blockAluminium` 匹配，可使用任何模组中登记为对应条目的普通方块。矿物词典匹配需要 OC 的 `insertIdsInConverters` 设置为 `true`，GTNH 2.9.0 默认启用。
+安装机器人程序时，设置会询问是否启用 AE。也可在机器人上运行 `robot --configure` 重新配置。基底取货只需要已绑定子网的 ME 升级。机器人优先使用背包中的基底，缺少时查询 AE 子网。脚本内置 GTNH 2.9.0 中数十条 GregTech 和 Magic Bees 的矿物词典条件，例如锡块 `blockTin`、红石合金块 `blockRedstoneAlloy`、橡胶原木 `logRubber` 和锂框架 `frameGtLithium`。任一模组登记到同一条目的普通方块均可匹配。矿物词典匹配需要 OC 的 `insertIdsInConverters` 设置为 `true`，GTNH 2.9.0 默认启用。
 
-其他垫块默认按突变条件显示的名称匹配。若已通过 NEI 或模组源码确认某个条件接受矿物词典替代，可在机器人 `/home/robotConfig.lua` 的返回表中加入 `foundationOreNames = { ["条件中显示的方块名"] = "矿物词典条目" }`，再重启机器人程序。
+铟蜂会按本轮亲本选择 `blockIndium` 或 `blockArcanite`。钻石、绿宝石等同名蜂种也会核对亲本，以区分部分附属模组的路线。使用这些按路线判断的条件时，请同时更新育种电脑和机器人脚本。其余条件按显示的方块名称匹配。若已通过 NEI 或模组源码确认某个条件接受矿物词典替代，可在机器人 `/home/robotConfig.lua` 的返回表中加入 `foundationOreNames = { ["条件中显示的方块名"] = "矿物词典条目" }`，再重启机器人程序。
 
 自动投药还需要数据库升级。设置时按提示把对应的喷溅版季节变迁之酿放入机器人背包第 1 槽，再输入 `y` 并确认。机器人会自动把样本复制到数据库空槽，药水仍留在背包，可取回后再换下一瓶。直接回车可跳过新群系或保留已有绑定，输入 `-` 可清除绑定。设置会保存到 `/home/robotBiomes.lua`。已有的具体群系绑定可以继续使用，旧版的通用温暖潮湿绑定需重新确认。
 

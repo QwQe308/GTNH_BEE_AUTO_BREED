@@ -327,7 +327,7 @@ local function testBreeding()
     local route = {allele1 = {name = "A"}, allele2 = {name = "B"}, specialConditions = {routeCondition, "Requires the Moon."}}
     local calls, notices = {}, {}
     local prepared, returnRequests = 0, 0
-    modem.send = function(address, port, command, id, name, blockName, condition)
+    modem.send = function(address, port, command, id, name, blockName, condition, otherCondition, parents)
         assert(address == "robot" and port == 3000)
         if command == "returnSupplies" then
             returnRequests = returnRequests + 1
@@ -335,6 +335,8 @@ local function testBreeding()
             return
         end
         assert(name == "target" and blockName == "Stone" and condition == routeCondition)
+        if otherCondition ~= "Requires the Moon." then parents = otherCondition end
+        assert(parents == "foundationParents:A\nB" or parents == "foundationParents:left\nright")
         calls[#calls + 1] = command
         if command == "inspect" then
             messages = {{"modem_message", "computer", "robot", 3001, 0, command, id, true, "",
@@ -1090,6 +1092,25 @@ local function testRobotPreparation()
     assert(table.concat(requests, ",") == ic2Tin.name .. "," .. gtTin.name)
     assert(util.prepare("Tin", ic2Tin.label) and #requests == 2)
     assert(util.returnSupplies() and not next(cargo) and not deployed)
+
+    -- The first entry's label can differ from every available variant.
+    local function checkOreFoundation(beeName, oreName, route)
+        me.getItemsInNetwork = function(filter)
+            if filter.label then return {} end
+            return {{name = "example:ore_foundation", damage = 0, label = "Available variant",
+                size = 1, hasTag = false, oreNames = {oreName}}}
+        end
+        return select(3, util.inspect(beeName, "Representative label", route))
+    end
+    assert(checkOreFoundation("Redstone Alloy", "blockRedstoneAlloy") == "ready")
+    assert(checkOreFoundation("Gaia Spirit", "frameGtGaiaSpirit") == "ready")
+    assert(checkOreFoundation("Windy", "treeLeaves") == "ready")
+    assert(checkOreFoundation("Stannum", "blockTin") == "ready")
+    assert(checkOreFoundation("Indium", "blockIndium", "foundationParents:Osmium\nLead") == "ready")
+    assert(checkOreFoundation("Indium", "blockArcanite", "foundationParents:Silver\nOsmium") == "ready")
+    assert(checkOreFoundation("Indium", "blockIndium", "foundationParents:Silver\nOsmium") == "missing")
+    assert(checkOreFoundation("Diamond", "blockDiamond", "foundationParents:Certus\nCoal") == "ready")
+    assert(checkOreFoundation("Diamond", "blockDiamond", "foundationParents:Other\nParents") == "missing")
 
     settings.foundationOreNames = {["Custom tin"] = "blockTin"}
     cargo[1] = gtTin

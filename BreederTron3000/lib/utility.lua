@@ -1057,6 +1057,17 @@ local function markCovered(handled, conditions)
     end
 end
 
+local function requestBreedingPreparation(robotAddress, command, beeName, foundation, requirements, step)
+    local arguments = {}
+    for index, condition in ipairs(requirements) do
+        arguments[index] = condition
+    end
+    if foundation then
+        arguments[#arguments + 1] = "foundationParents:" .. step.allele1.name .. "\n" .. step.allele2.name
+    end
+    return requestRobot(robotAddress, command, beeName, foundation or "", table.unpack(arguments))
+end
+
 function utility.confirmBreedingPlan(chain, robotAddress, useMutatron)
     local names = {}
     for name in pairs(chain) do names[#names + 1] = name end
@@ -1074,7 +1085,7 @@ function utility.confirmBreedingPlan(chain, robotAddress, useMutatron)
             local handled = {}
             if robotAddress and robotCanPrepare[robotAddress] == "inspect" and not multipleFoundations then
                 local inspected, _, covered, status, reason =
-                    requestRobot(robotAddress, "inspect", name, foundation or "", table.unpack(requirements))
+                    requestBreedingPreparation(robotAddress, "inspect", name, foundation, requirements, step)
                 if inspected then
                     markCovered(handled, covered)
                     if covered and covered ~= "" then
@@ -1114,12 +1125,12 @@ function utility.confirmBreedingPlan(chain, robotAddress, useMutatron)
     end
 end
 
-local function prepareBreedingStep(robotAddress, beeName, foundation, foundationCondition, requirements)
+local function prepareBreedingStep(robotAddress, beeName, foundation, foundationCondition, requirements, step)
     local handled = {}
     if robotCanPrepare[robotAddress] then
         print("正在等待机器人准备突变条件……")
         local success, _, covered, placed, reason =
-            requestRobot(robotAddress, "prepare", beeName, foundation or "", table.unpack(requirements))
+            requestBreedingPreparation(robotAddress, "prepare", beeName, foundation, requirements, step)
         if success == nil then
             print("机器人准备超时，请检查机器人位置和连接。")
             return false
@@ -1234,7 +1245,7 @@ function utility.breed(beeName, breedData, sideConfig, robotAddress, breeder, ac
         end
         local foundation, foundationCondition, multipleFoundations = foundationFor(requirements)
         if not manualOnly and robotAddress and not multipleFoundations then
-            while not prepareBreedingStep(robotAddress, beeName, foundation, foundationCondition, requirements) do
+            while not prepareBreedingStep(robotAddress, beeName, foundation, foundationCondition, requirements, breedData) do
                 print("突变条件尚未满足。补齐方块或药水后输入 retry 重新检查，输入 manual 领取亲本进行人工育种。")
                 local answer = io.read()
                 while answer and answer ~= "retry" and answer ~= "manual" do

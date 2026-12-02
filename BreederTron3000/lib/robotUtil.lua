@@ -255,15 +255,101 @@ function robotUtil.check()
     return true, "inspect", true
 end
 
--- Forestry exposes a label in the mutation description, even for ore dictionary conditions.
+-- GTNH 2.9.0: GTBeeDefinition (5.09.54.265) and BeeMutation (Magic Bees 2.10.13).
+-- Forestry exposes the label of one registered stack, so use the recipe's ore key.
 local foundationOreNames = {
-    Tin = "blockTin",
-    Copper = "blockCopper",
-    Aluminium = "blockAluminium",
+    stickyresin = "logRubber",
+    coal = "blockCoal",
+    apatite = "blockApatite",
+    redstone = "blockRedstone",
+    lapis = "blockLapis",
+    ruby = "blockRuby",
+    redgarnet = "blockGarnetRed",
+    yellowgarnet = "blockGarnetYellow",
+    firestone = "blockFirestone",
+    prismatic = "blockPrismarine",
+    copper = "blockCopper",
+    tin = "blockTin",
+    lead = "blockLead",
+    iron = "blockIron",
+    nickel = "blockNickel",
+    zinc = "blockZinc",
+    silver = "blockSilver",
+    cryolite = "blockCryolite",
+    gold = "blockGold",
+    arsenic = "blockArsenic",
+    aluminium = "blockAluminium",
+    platinum = "blockPlatinum",
+    salt = "blockSalt",
+    lithium = "frameGtLithium",
+    electrotine = "blockElectrotine",
+    lapotron = "blockLapis",
+    redalloy = "blockRedAlloy",
+    redstonealloy = "blockRedstoneAlloy",
+    conductiveiron = "blockConductiveIron",
+    energeticalloy = "blockEnergeticAlloy",
+    vibrantalloy = "blockVibrantAlloy",
+    electricalsteel = "blockElectricalSteel",
+    darksteel = "blockDarkSteel",
+    pulsatingiron = "blockPulsatingIron",
+    stainlesssteel = "blockStainlessSteel",
+    enderium = "blockEnderium",
+    thaumiumdust = "blockThaumium",
+    amber = "blockAmber",
+    shadowmetal = "blockShadow",
+    urghast = "blockThaumium",
+    endium = "blockHeeEndium",
+    manasteel = "blockManasteel",
+    mmm = "blockManaDiamond",
+    elven = "blockElvenElementium",
+    elvenelementium = "blockElvenElementium",
+    terrasteel = "blockTerrasteel",
+    gaiaspirit = "frameGtGaiaSpirit",
+    windy = "treeLeaves",
+    cuprum = "blockCopper",
+    stannum = "blockTin",
+    plumbum = "blockLead",
+    argentum = "blockSilver",
+    aluminum = "blockAluminum",
+    ardite = "blockArdite",
+    manyullyn = "blockManyullyn",
+    diamandi = "blockDiamond",
+    esmeraldi = "blockEmerald",
+    apatine = "blockApatite",
+    fluxed = "blockElectrumFlux",
+    bronzed = "blockBronze",
+    electrum = "blockElectrum",
+    invar = "blockInvar",
+    endearing = "blockEnderium",
+    signalus = "blockSignalum",
+    lumius = "blockLumium",
 }
 
-local function foundationOreName(beeName, block)
-    return (settings.foundationOreNames or {})[block] or foundationOreNames[beeName]
+local function foundationOreName(beeName, block, conditions)
+    local configured = (settings.foundationOreNames or {})[block]
+    if configured then return configured end
+    local name = beeName:lower():gsub("[%s%-]", "")
+    local last = conditions[#conditions]
+    local first, second
+    if type(last) == "string" then
+        first, second = last:match("^foundationParents:([^\n]+)\n([^\n]+)$")
+    end
+    if name == "indium" then
+        if first == "Osmium" then first, second = second, first end
+        if second == "Osmium" then
+            if first == "Lead" then return "blockIndium" end
+            if first == "Silver" then return "blockArcanite" end
+        end
+    elseif name == "diamond" then
+        if first == "Coal" or second == "Coal" then return "blockDiamond" end
+    elseif name == "emerald" then
+        if (first == "Diamond" and (second == "Olivine" or second == "Peridot"))
+            or (second == "Diamond" and (first == "Olivine" or first == "Peridot")) then
+            return "blockEmerald"
+        end
+    else
+        return foundationOreNames[name]
+    end
 end
 
 local function matchesFoundation(item, block, oreName)
@@ -582,6 +668,7 @@ local function configuredBrew(beeName, conditions)
 end
 
 function robotUtil.inspect(beeName, block, ...)
+    local conditions = {...}
     if not toolSlotReady then
         return true, "", "manual", "请把挖掘工具放回机器人使用栏后重启机器人程序。"
     end
@@ -589,7 +676,7 @@ function robotUtil.inspect(beeName, block, ...)
         return true, "", "manual", "请检查机器人是否已复位并装有物品栏控制器。"
     end
     local me = usesME() and getME()
-    local brew, coverage = configuredBrew(beeName, {...})
+    local brew, coverage = configuredBrew(beeName, conditions)
     if brew and me and component.isAvailable("database") then
         local database = component.database
         local ok, sample = pcall(database.get, brew.slot)
@@ -602,7 +689,7 @@ function robotUtil.inspect(beeName, block, ...)
     if not block then
         return true, coverage or "", "ready"
     end
-    local oreName = foundationOreName(beeName, block)
+    local oreName = foundationOreName(beeName, block, conditions)
     if selectBlock(block, oreName) or (matchesFoundation(placedFoundation, block, oreName) and robot.detect()) then
         return true, coverage or "", "ready"
     end
@@ -614,6 +701,7 @@ function robotUtil.inspect(beeName, block, ...)
 end
 
 function robotUtil.prepare(beeName, block, ...)
+    local conditions = {...}
     if not toolSlotReady then
         return false, nil, false, "挖掘工具尚未恢复，请检查使用栏并重启机器人程序。"
     end
@@ -621,7 +709,7 @@ function robotUtil.prepare(beeName, block, ...)
         return false, nil, false, "机器人尚未复位。"
     end
     local useME = usesME()
-    local brew, brewCondition = configuredBrew(beeName, {...})
+    local brew, brewCondition = configuredBrew(beeName, conditions)
     if not brew and not block then
         return true, nil, false
     end
@@ -636,7 +724,7 @@ function robotUtil.prepare(beeName, block, ...)
 
     local deadline = computer.uptime() + craftTimeout
     local blockSlot, brewSlot, reason, blockStatus
-    local oreName = block and foundationOreName(beeName, block)
+    local oreName = block and foundationOreName(beeName, block, conditions)
     local reuseFoundation = block and matchesFoundation(placedFoundation, block, oreName) and robot.detect()
     if reuseFoundation and not brew then return true, nil, true end
     if block and not reuseFoundation then
