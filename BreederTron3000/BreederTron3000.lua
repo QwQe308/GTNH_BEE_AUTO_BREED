@@ -14,6 +14,7 @@ local function printUsage()
     print("用法：BreederTron3000 程序模式 目标蜜蜂 [标志]")
     print("在程序模式\"breed\"和\"convert\"中需要目标蜜蜂。基因压印模式接受它作为可选参数")
     print("可用模式：breed（育种模式）, imprint（基因压印模式）, convert（（公主蜂）转换模式）")
+    print("brew：选择温湿度并从 AE 获取季节变迁之酿")
     print("支持的标志：")
     print("-deep 或 --deep：压印时也清理已有有效留种配对的蜂种的旧雄蜂")
     print("--noFinalImprint || 如果在育种模式下使用，最终的蜜蜂不会进行基因压印（以防你想要这只蜜蜂的基因）")
@@ -24,6 +25,9 @@ if programMode == nil then
     print("未提供程序模式！终止程序！")
     printUsage()
     os.exit()
+end
+if programMode == "brew" then
+    return require("lib.utility").orderBrew()
 end
 if programMode ~= "breed" and programMode ~= "imprint" and programMode ~= "convert" then
     printUsage()

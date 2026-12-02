@@ -561,7 +561,7 @@ local function takeBlockFromME(label, oreName)
     return nil, "AE 库存已变化，未能取到基底：" .. label, "missing"
 end
 
-local function takeBrewFromME(entry, expectedLabel, deadline, expectedHash)
+local function takeBrewFromME(entry, expectedLabel, deadline, expectedHash, forPlayer)
     if type(entry) ~= "number" or entry < 1 or entry % 1 ~= 0 then
         return nil, "请配置有效的数据库样本槽号。"
     end
@@ -577,9 +577,11 @@ local function takeBrewFromME(entry, expectedLabel, deadline, expectedHash)
     if not sample or sample.label ~= expectedLabel or (expectedHash and database.computeHash(entry) ~= expectedHash) then
         return nil, "数据库槽中的物品与配置不符。"
     end
-    for slot, loan in pairs(borrowed) do
-        if loan.brewEntry == entry and sameItem(invControl.getStackInInternalSlot(slot), sample) then
-            return slot
+    if not forPlayer then
+        for slot, loan in pairs(borrowed) do
+            if loan.brewEntry == entry and sameItem(invControl.getStackInInternalSlot(slot), sample) then
+                return slot
+            end
         end
     end
     local slot = emptySlot()
@@ -589,7 +591,7 @@ local function takeBrewFromME(entry, expectedLabel, deadline, expectedHash)
     robot.select(slot)
     local function requestItem()
         local moved = me.requestItems(database.address, entry, 1)
-        if moved == 1 then
+        if moved == 1 and not forPlayer then
             borrowed[slot] = {item = sample, count = 1, brewEntry = entry}
         end
         return moved
@@ -605,6 +607,38 @@ local function takeBrewFromME(entry, expectedLabel, deadline, expectedHash)
         return nil, why
     end
     return takeCraftedItem(recipe, requestItem, slot, sample.label, deadline)
+end
+
+function robotUtil.brewOptions(temperature, humidity)
+    if not invControl or not component.isAvailable("database") then
+        return false, "", 0, "取用药水需要物品栏控制器及数据库升级。"
+    end
+    local me, reason = getME()
+    if not me then return false, "", 0, reason end
+    local choices = {}
+    for _, profile in ipairs(profiles) do
+        if temperatures[profile.temperature] == temperature and humidities[profile.humidity] == humidity and boundBrew(profile) then
+            choices[#choices + 1] = profile.key .. "\t" .. profile.name
+        end
+    end
+    local free = 0
+    for slot = 1, robot.inventorySize() do
+        if robot.count(slot) == 0 then free = free + 1 end
+    end
+    return true, table.concat(choices, "\n"), free
+end
+
+function robotUtil.brew(key)
+    for _, profile in ipairs(profiles) do
+        if profile.key == key then
+            local binding = boundBrew(profile)
+            if not binding then return false, "没有该群系的药水样本。" end
+            local slot, failure = takeBrewFromME(binding.slot, binding.label, computer.uptime() + craftTimeout, binding.hash, true)
+            if not slot then return false, failure end
+            return true
+        end
+    end
+    return false, "未知群系。"
 end
 
 local function throwBrew(slot)

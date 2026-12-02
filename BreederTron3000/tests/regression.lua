@@ -1188,6 +1188,65 @@ local function testRobotPreparation()
     assert(util.prepare("unknown", nil, "Requires Hellish temperature.", "Requires Damp humidity."))
     assert(#operations == 0)
 
+    local requestsBeforeBrew = me.requestItems
+    local playerRequests = 0
+    me.requestItems = function(address, entry, count)
+        assert(address == database.address and entry == 3 and count == 1)
+        playerRequests = playerRequests + 1
+        return requestsBeforeBrew(address, entry, count)
+    end
+    local available, choices, free = util.brewOptions(4, 3)
+    assert(available and choices:find("jungleHills\t", 1, true) and free == 4)
+    assert(util.brew("jungleHills") and util.brew("jungleHills") and playerRequests == 2)
+    assert(cargo[1] == brew and cargo[2] == brew and #operations == 0)
+    assert(util.returnSupplies() and cargo[1] == brew and cargo[2] == brew)
+    assert(not util.brew("unknown"))
+    assert(playerRequests == 2)
+    me.requestItems = requestsBeforeBrew
+    cargo = {}
+
+    -- Exercise the main computer's menu and wireless request sequence.
+    local replies, requested = {}, 0
+    local mainModem = {address = "computer", isWireless = function() return true end,
+        open = function(port) assert(port == 3001) end}
+    local function reply(command, id, ...)
+        replies[1] = {"modem_message", "computer", "robot", 3001, 0, command, id, ...}
+    end
+    mainModem.broadcast = function(port, command, id)
+        assert(port == 3000 and command == "check")
+        reply(command, id, true, "inspect", true)
+    end
+    mainModem.send = function(address, port, command, id, first, second)
+        assert(address == "robot" and port == 3000)
+        if command == "brewOptions" then
+            assert(first == 4 and second == 3)
+            reply(command, id, util.brewOptions(first, second))
+        else
+            assert(command == "brew" and first == "jungleHills")
+            requested = requested + 1
+            local success, reason = util.brew(first)
+            reply(command, id, success, "", false, reason or "")
+        end
+    end
+    local mainModules = {
+        shell = {parse = function(mode) return {mode}, {} end},
+        component = {modem = mainModem, list = function() return {true} end},
+        computer = {uptime = function() return now end},
+        event = {pull = function() return table.unpack(table.remove(replies, 1)) end},
+        ["lib.config"] = {port = 3001, robotPort = 3000},
+        ["lib.beeGenes"] = assert(load(read("lib/beeGenes.lua")))(),
+    }
+    local menuInputs = {"4", "3", "1", "2"}
+    local mainEnv = setmetatable({
+        require = function(name) return mainModules[name] or {} end,
+        io = {read = function() return table.remove(menuInputs, 1) end},
+        print = function() end
+    }, {__index = _G})
+    mainModules["lib.utility"] = assert(load(read("lib/utility.lua"), "utility", "t", mainEnv))()
+    assert(assert(load(read("BreederTron3000.lua"), "CLI", "t", mainEnv))("brew"))
+    assert(requested == 2 and #menuInputs == 0 and cargo[1] == brew and cargo[2] == brew)
+    cargo = {}
+
     canRestore = false
     assert(not util.prepare("unknown", nil, "Occurs within a Plains biome."))
     assert(home and cargo[1] == "vajra" and table.concat(operations, ",") == "forward,throw,back")

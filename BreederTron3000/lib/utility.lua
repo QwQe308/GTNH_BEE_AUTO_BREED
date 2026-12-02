@@ -1015,7 +1015,7 @@ local function requestRobot(address, command, ...)
     else
         modem.broadcast(config.robotPort, command, id)
     end
-    local deadline = computer.uptime() + (command == "prepare" and 120 or command == "returnSupplies" and 30 or 5)
+    local deadline = computer.uptime() + ((command == "prepare" or command == "brew") and 120 or command == "returnSupplies" and 30 or 5)
     local remaining = deadline - computer.uptime()
     while remaining > 0 do
         local signal, receiver, sender, port, _, reply, replyId, success, extra, placed, reason, status =
@@ -1041,6 +1041,62 @@ function utility.findRobot()
         robotCanReturnSupplies[address] = canReturnSupplies
         return address
     end
+end
+
+local function chooseNumber(prompt, options)
+    print(prompt)
+    for i, option in ipairs(options) do print(i .. ". " .. option) end
+    while true do
+        local input = io.read()
+        if not input or input == "0" then return end
+        local number = tonumber(input)
+        if number and options[number] then return number end
+        print("请输入有效编号，输入 0 取消。")
+    end
+end
+
+function utility.orderBrew()
+    if not modem or not modem.isWireless() then
+        print("需要无线网卡与机器人通信。")
+        return false
+    end
+    modem.open(config.port)
+    local address = utility.findRobot()
+    if not address then print("未找到机器人。"); return false end
+    local temp = chooseNumber("请选择温度（0 取消）：", {"冰冷", "寒冷", "普通", "温暖", "炎热", "地狱"})
+    if not temp then return end
+    local humidity = chooseNumber("请选择湿度（0 取消）：", {"干燥", "普通", "潮湿"})
+    if not humidity then return end
+    local ok, _, choices, free, reason = requestRobot(address, "brewOptions", temp, humidity)
+    if not ok then print(reason or "机器人未回应，请检查机器人脚本版本及连接。"); return false end
+    local keys, labels = {}, {}
+    for key, label in choices:gmatch("([^\t\n]+)\t([^\n]+)") do
+        keys[#keys + 1], labels[#labels + 1] = key, label
+    end
+    if #keys == 0 then print("没有该温湿度的已绑定药水，请在机器人上运行 robot --configure。"); return false end
+    if free < 1 then print("机器人背包没有空槽。"); return false end
+    local choice = chooseNumber("请选择群系（0 取消）：", labels)
+    if not choice then return end
+    print("请输入药水数量（1-" .. free .. "，0 取消）：")
+    local quantity
+    repeat
+        local input = io.read()
+        if not input or input == "0" then return end
+        quantity = tonumber(input)
+        if not quantity or quantity % 1 ~= 0 or quantity < 1 or quantity > free then
+            quantity = nil
+            print("请输入有效数量。")
+        end
+    until quantity
+    local received = 0
+    for i = 1, quantity do
+        print("正在等待机器人获取药水 " .. i .. "/" .. quantity)
+        local success, _, _, _, failure = requestRobot(address, "brew", keys[choice])
+        if not success then print(failure or "等待机器人回复超时，请检查背包。"); break end
+        received = received + 1
+    end
+    print("已确认获取 " .. received .. " 瓶药水，请从机器人背包取走。")
+    return received == quantity
 end
 
 function utility.returnRobotSupplies(address)

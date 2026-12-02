@@ -27,6 +27,14 @@ while true do
     if receiver == modem.address and port == robotUtil.port and type(id) == "string" then
         if command == "check" then
             modem.send(sender, robotUtil.computerPort, command, id, robotUtil.check())
+        elseif command == "brewOptions" then
+            local ok, success, choices, free, reason = pcall(robotUtil.brewOptions, argument, block)
+            if not ok then reason, success, choices, free = tostring(success), false, "", 0 end
+            modem.send(sender, robotUtil.computerPort, command, id, success, choices, free, reason or "")
+        elseif command == "brew" and type(argument) == "string" then
+            local ok, success, reason = pcall(robotUtil.brew, argument)
+            if not ok then reason, success = tostring(success), false end
+            modem.send(sender, robotUtil.computerPort, command, id, success, "", false, reason or "")
         elseif command == "place" and type(argument) == "string" and argument ~= "" then
             print(string.format("正在执行指令 %s，参数为 %s。", command, argument))
             local ok, placed = pcall(robotUtil.place, argument)
