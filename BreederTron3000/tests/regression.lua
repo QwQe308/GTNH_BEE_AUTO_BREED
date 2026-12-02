@@ -161,6 +161,12 @@ local function testBreeding()
     assert(util.processBee("target", {getBeeParents = function() return {other, pair} end}) == pair)
 
     inventories.breeder[1] = bee("Queen", 1)
+    local log = {}
+    local previousPrint = env.print
+    env.print = function(message)
+        log[#log + 1] = message
+        previousPrint(message)
+    end
     local canBreed = false
     local polls = 0
     util.getQueenHumidityAndTemperatureRange = function()
@@ -175,7 +181,11 @@ local function testBreeding()
     end
     assert(util.adjustToleranceIfNeeded({canBreed = function() return canBreed end}, side, {temperature = 1, humidity = 1}))
     assert(polls == 3 and pulses == 1 and inventories.breeder[1])
+    assert(table.concat(log, "\n"):find("蜂后无法繁育", 1, true))
+    local _, interventionWarnings = table.concat(log, "\n"):gsub("仍无法繁育", "")
+    assert(interventionWarnings == 1)
 
+    log = {}
     local finishedPrincess = {name = "Forestry:beePrincessGE", size = 1}
     local apiary = {canBreed = function()
         -- Checking canBreed may flush a princess into the output inventory.
@@ -184,6 +194,25 @@ local function testBreeding()
     end}
     assert(not util.adjustToleranceIfNeeded(apiary, side, {}))
     assert(inventories.breeder[9] == finishedPrincess and pulses == 1)
+    assert(#log == 0, "a finished cycle should not be reported as blocked")
+
+    inventories.breeder = {[1] = bee("Queen", 1)}
+    sleepAction = function(seconds)
+        assert(seconds < 1, "a finished cycle should not wait for intervention")
+    end
+    local climateChecks = 0
+    apiary = {canBreed = function()
+        climateChecks = climateChecks + 1
+        if climateChecks == 2 then
+            inventories.breeder[1], inventories.breeder[9] = nil, finishedPrincess
+        end
+        return false
+    end}
+    assert(util.adjustToleranceIfNeeded(apiary, side, {temperature = 1, humidity = 1}))
+    assert(climateChecks == 2 and pulses == 2)
+    assert(not table.concat(log, "\n"):find("仍无法繁育", 1, true))
+    pulses = 1
+    env.print = previousPrint
 
     t = 0
     inventories.breeder, inventories.garbage, inventories.storage = {}, {}, {}

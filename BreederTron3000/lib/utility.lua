@@ -2496,18 +2496,16 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
     if not IsBeeCycleStarted(sideConfig) or breeder.canBreed() then
         return
     end
-    local recovery = {scans = {}, excludedDroneSpecies = excludedDroneSpecies, storage = archiveStorage}
-    local pendingSlot = config.slot.scanner.ToBeAcc
-    print("蜂后无法繁育，正在检查温湿度耐受性……")
-
-    -- The cycle may finish while canBreed() or the console output yields.
+    -- canBreed() can return false because the queen just finished her cycle.
     if cycleIsDone(sideConfig) or not IsBeeCycleStarted(sideConfig) then
         return
     end
-    print("正在触发拆除装置，从蜂箱取回蜂后。")
+    local recovery = {scans = {}, excludedDroneSpecies = excludedDroneSpecies, storage = archiveStorage}
+    local pendingSlot = config.slot.scanner.ToBeAcc
     component.redstone.setOutput(sideConfig.apiaryBreaker, 15)
     os.sleep(config.blockBreakerRedstoneInterval)
     component.redstone.setOutput(sideConfig.apiaryBreaker, 0)
+    print("蜂后无法繁育，已触发拆除装置，正在取回蜂后检查温湿度耐受性……")
     os.sleep(config.blockBreakerRedstoneInterval)
     local queenSlot = waitForToleranceOutput(sideConfig, recovery)
     safeTransfer(sideConfig.output, sideConfig.scanner, 1, queenSlot, "output", "ToBeAcc", pendingSlot)
@@ -2558,12 +2556,18 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
         end
         warned = blocked
         if not hadProducts and not waitingForPlayer then
-            print("警告：蜂后调整耐受性后仍无法繁育，请检查蜂后和蜂箱环境。")
-            if not (temperatureOK and humidityOK) then
-                print("蜂后未达到配置中的温湿度耐受要求，请检查蜂箱的实际温湿度。")
+            -- A fast cycle can finish during the canBreed() call above.
+            if cycleIsDone(sideConfig) then
+                break
             end
-            print("正在等待人工处理。请检查温湿度、所需花卉等繁育条件，并将蜂后留在蜂箱内。恢复繁育后将自动继续。")
-            waitingForPlayer = true
+            if IsBeeCycleStarted(sideConfig) then
+                print("警告：蜂后调整耐受性后仍无法繁育，请检查蜂后和蜂箱环境。")
+                if not (temperatureOK and humidityOK) then
+                    print("蜂后未达到配置中的温湿度耐受要求，请检查蜂箱的实际温湿度。")
+                end
+                print("正在等待人工处理。请检查温湿度、所需花卉等繁育条件，并将蜂后留在蜂箱内。恢复繁育后将自动继续。")
+                waitingForPlayer = true
+            end
         end
         os.sleep(1)
     end
