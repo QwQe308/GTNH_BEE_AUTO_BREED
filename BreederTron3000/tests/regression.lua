@@ -29,6 +29,7 @@ local function testBreeding()
     local garbageBlocked = false
     local garbageWarnings = 0
     local pulses = 0
+    local recoverFromAdjuster
     local transposer = {
         getInventorySize = function() return 16 end,
         getStackInSlot = function(side, slot) return inventories[side][slot] end,
@@ -81,8 +82,10 @@ local function testBreeding()
             t = t + timeout
         end},
         component = {transposer = transposer, modem = modem, list = function() return {modem = true} end,
-            redstone = {setOutput = function(_, level)
-                if level == 15 then
+            redstone = {setOutput = function(direction, level)
+                if direction == "adjuster" then
+                    recoverFromAdjuster(level)
+                elseif level == 15 then
                     pulses = pulses + 1
                     inventories.output[1], inventories.breeder[1] = inventories.breeder[1], nil
                 end
@@ -438,6 +441,50 @@ local function testBreeding()
     missing = missingTolerance(toleranceBee("Princess", 1, 0), toleranceBee("Drone", 1, 0))
     assert(not missing.temperatureTolerance and missing.humidityTolerance)
 
+    -- A fast cycle can finish during the last parent transfer without exposing a queen.
+    local parents = {toleranceBee("Princess", 1, 2), toleranceBee("Drone", 1, 2)}
+    local fastTemplate = toleranceBee("Drone", 2, 2)
+    inventories.storage = {[1] = parents[1], [2] = parents[2], [16] = fastTemplate}
+    inventories.breeder, inventories.output, inventories.scanner = {}, {}, {}
+    side.acclimatiserBreaker = "adjuster"
+    local fastCycles, machineInputs = 0, 0
+    local levels = {}
+    recoverFromAdjuster = function(level)
+        levels[#levels + 1] = level
+        if level == 15 then
+            local machineSlot = cfg.slot.scanner.TempAcc
+            local adjusted = assert(inventories.scanner[machineSlot])
+            adjusted.individual.active.temperatureTolerance = "BOTH_5"
+            adjusted.individual.inactive.temperatureTolerance = "BOTH_5"
+            inventories.scanner[machineSlot], inventories.output[1] = nil, adjusted
+        end
+    end
+    sleepAction = nil
+    transposer.transferItem = function(from, to, amount, slot, dest)
+        if from == "scanner" and to == "scanner" then
+            assert(dest == cfg.slot.scanner.TempAcc and not next(inventories.output))
+            assert(inventories.breeder[1] == nil and inventories.breeder[2])
+            machineInputs = machineInputs + 1
+        end
+        local moved = originalTransfer(from, to, amount, slot, dest)
+        if to == "breeder" and inventories.breeder[1] and inventories.breeder[2] then
+            fastCycles = fastCycles + 1
+            local copies = fastCycles == 1 and 0 or 2
+            if fastCycles == 2 then
+                assert(from == "scanner" and machineInputs == 1)
+            end
+            inventories.breeder = {[3] = toleranceBee("Princess", copies, 2), [4] = toleranceBee("Drone", copies, 2)}
+        end
+        return moved
+    end
+    cfg.imprintToleranceCycleLimit = 3
+    assert(util.imprintFromTemplate("target", side, nil, {canBreed = function() error("no queen is visible") end},
+        {useAcclimatiser = true, timeout = 1}))
+    assert(fastCycles == 2 and machineInputs == 1 and table.concat(levels, ",") == "15,0")
+    assert(not next(inventories.output) and not next(inventories.scanner) and pulses == 1)
+    cfg.imprintToleranceCycleLimit = 1
+    transposer.transferItem = originalTransfer
+
     local normalPrincess, normalDrone = toleranceBee("Princess", 0, 0), toleranceBee("Drone", 0, 0)
     local fullPrincess, fullDrone = toleranceBee("Princess", 2, 2), toleranceBee("Drone", 2, 2)
     for _, item in ipairs({normalDrone, fullDrone}) do
@@ -567,7 +614,7 @@ local function testBreeding()
         inventories.breeder[1], inventories.breeder[9] = nil, finishedPrincess
     end
     waitForBeeCycle(side, {canBreed = function() error("known max tolerance should skip climate rescue") end},
-        {useAcclimatiser = true}, nil, true)
+        {useAcclimatiser = true}, true)
     assert(pulses == 1)
 
     transposer.transferItem = originalTransfer

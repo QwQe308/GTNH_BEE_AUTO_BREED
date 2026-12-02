@@ -75,6 +75,7 @@ function utility.checkOutputChest(sideConfig)
 end
 local indexedStorageSide, storageIndex
 local getBestReserve, getBestBreedReserve, dumpOutput, safeTransfer, cycleIsDone, IsBeeCycleStarted, indexInTable
+local adjustStagedPrincess
 
 local function getInventorySnapshot(side, size, readSlotsDirectly)
     local slots = {}
@@ -399,7 +400,7 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
     end
 end
 
-waitForBeeCycle = function(sideConfig, breeder, acclimatiserConfig, missingTolerance, verifiedMaxTolerance, excludedDroneSpecies, archiveStorage)
+waitForBeeCycle = function(sideConfig, breeder, acclimatiserConfig, verifiedMaxTolerance, excludedDroneSpecies, archiveStorage)
     local checkTolerance = not verifiedMaxTolerance and breeder and acclimatiserConfig and acclimatiserConfig.useAcclimatiser
     local adjusted
     local warned = false
@@ -413,10 +414,10 @@ waitForBeeCycle = function(sideConfig, breeder, acclimatiserConfig, missingToler
         end
         warned = blocked
         if checkTolerance and not hadProducts and IsBeeCycleStarted(sideConfig) then
-            adjusted = utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, missingTolerance, excludedDroneSpecies, archiveStorage)
+            adjusted = utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, excludedDroneSpecies, archiveStorage)
             checkTolerance = false
         else
-            os.sleep(blocked and recoveryPollInterval or (checkTolerance and missingTolerance and 0.05 or inventoryPollInterval))
+            os.sleep(blocked and recoveryPollInterval or inventoryPollInterval)
         end
     end
 end
@@ -439,6 +440,15 @@ local function getMissingTolerance(princess, drone)
         + countMaxToleranceAlleles(drone, "humidityTolerance") < 2
     if temperature or humidity then
         return {temperatureTolerance = temperature, humidityTolerance = humidity}
+    end
+end
+
+local function placeBreedingPrincess(sideConfig, sourceSide, slot, sourceName, missingTolerance)
+    if missingTolerance then
+        -- Stage the princess until the rest of the brood has cleared the machine's output chest.
+        safeTransfer(sourceSide, sideConfig.scanner, 1, slot, sourceName, "ToBeAcc", config.slot.scanner.ToBeAcc)
+    else
+        safeTransfer(sourceSide, sideConfig.breeder, 1, slot, sourceName, "breeder", 1)
     end
 end
 
@@ -825,8 +835,13 @@ local function putPopulationParent(sideConfig, sourceSide, sourceSlot, inputSlot
     end
 end
 
-local function loadPopulationPair(sideConfig, droneSide, droneSlot, princessSide, princessSlot)
+local function loadPopulationPair(sideConfig, droneSide, droneSlot, princessSide, princessSlot, missingTolerance)
     local droneLoaded = putPopulationParent(sideConfig, droneSide, droneSlot, 2, "Drone", "雄蜂")
+    if missingTolerance then
+        local princessSource = princessSide == sideConfig.storage and "storage" or "output"
+        placeBreedingPrincess(sideConfig, princessSide, princessSlot, princessSource, missingTolerance)
+        return false
+    end
     local princessLoaded = putPopulationParent(sideConfig, princessSide, princessSlot, 1, "Princess", "公主蜂")
     return droneLoaded and princessLoaded
 end
@@ -865,13 +880,17 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
         or transposer.getStackInSlot(sideConfig.breeder, 2) ~= nil then
         error("蜂箱里仍有上一轮的蜜蜂。请先收回公主蜂和雄蜂，再重新运行。", 0)
     end
-    local loadedPair = loadPopulationPair(sideConfig, sideConfig.storage, droneSlot, sideConfig.storage, princessSlot)
+    local loadedPair = loadPopulationPair(sideConfig, sideConfig.storage, droneSlot, sideConfig.storage, princessSlot, missingTolerance)
     local stableParent = (not useAcclimatiser or countMaxTolerance(princess) == 4)
         and loadedPair and isMatchingPair(princess, drone, beeName) and princess
     local stableStock = stableParent and countStockDrones(sideConfig, stableParent, beeName)
     local bestTotal, stalled = stableStock or 0, 0
     while stalled < config.imprintToleranceCycleLimit do
-        local adjusted = waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, missingTolerance,
+        if missingTolerance then
+            adjustStagedPrincess(sideConfig, acclimatiserConfig, missingTolerance)
+            missingTolerance = nil
+        end
+        local adjusted = waitForBeeCycle(sideConfig, breeder, acclimatiserConfig,
             stableParent and countMaxTolerance(stableParent) == 4)
         if stableParent and not adjusted then
             local nextPrincess, nextDrone, droneCount = getStableBrood(sideConfig, stableParent, beeName)
@@ -928,7 +947,7 @@ function utility.populateBee(beeName, sideConfig, targetCount, breeder, acclimat
                 missingTolerance = useAcclimatiser and getMissingTolerance(princess, nextDrone)
                 stableParent = (not useAcclimatiser or countMaxTolerance(princess) == 4)
                     and isMatchingPair(princess, nextDrone, beeName) and princess
-                if not loadPopulationPair(sideConfig, droneSide, nextDroneSlot, sideConfig.output, princessOutput) then
+                if not loadPopulationPair(sideConfig, droneSide, nextDroneSlot, sideConfig.output, princessOutput, missingTolerance) then
                     stableParent = nil
                 end
             end
@@ -1529,9 +1548,9 @@ function utility.getImprintTargetGenes(templateGenes, acclimatiserConfig)
     return target
 end
 
-local function continueImprinting(sideConfig, princessSlot, droneSlot, offspring, storage, excludedDroneSpecies)
+local function continueImprinting(sideConfig, princessSlot, droneSlot, offspring, storage, excludedDroneSpecies, missingTolerance)
     safeTransfer(sideConfig.output, sideConfig.breeder, 1, droneSlot, "output", "breeder", 2)
-    safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder", 1)
+    placeBreedingPrincess(sideConfig, sideConfig.output, princessSlot, "output", missingTolerance)
     if offspring[princessSlot].size == 1 then
         offspring[princessSlot] = nil
     end
@@ -1709,17 +1728,21 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     end
     -- Reuse the initial inventory read for selection and offspring storage throughout this imprint.
     local archiveStorage = archiveView(sideConfig, stock)
-    safeTransfer(sideConfig.storage, sideConfig.breeder, 1, basePrincessSlot, "storage", "breeder")
+    local missingTolerance = stabiliseTolerance and getMissingTolerance(basePrincess, firstDrone)
+    placeBreedingPrincess(sideConfig, sideConfig.storage, basePrincessSlot, "storage", missingTolerance)
     safeTransfer(sideConfig.storage, sideConfig.breeder, 1, firstDroneSlot, "storage", "breeder")
     archiveStorage.slots[basePrincessSlot] = transposer.getStackInSlot(sideConfig.storage, basePrincessSlot)
     archiveStorage.slots[firstDroneSlot] = transposer.getStackInSlot(sideConfig.storage, firstDroneSlot)
-    local missingTolerance = stabiliseTolerance and getMissingTolerance(basePrincess, firstDrone)
 
     while true do
         local princess, princessSlot, bestDrone, bestDroneSlot
         local princessScore, princessPureness = 0, 0
         local bestDroneScore, bestDronePureness, bestDroneTolerance = -1, 0, -1
-        waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, missingTolerance, nil, excludedDroneSpecies, archiveStorage)
+        if missingTolerance then
+            adjustStagedPrincess(sideConfig, acclimatiserConfig, missingTolerance)
+            missingTolerance = nil
+        end
+        waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, nil, excludedDroneSpecies, archiveStorage)
         print("正在扫描……")
         local offspring = getScannedOffspring(sideConfig)
         if next(offspring) == nil then
@@ -1787,20 +1810,14 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                     sideConfig, princess, bestDrone, bestDroneSlot, beeName, stabiliseTolerance, stockIndex)
             end
             missingTolerance = getMissingTolerance(princess, nextDrone)
-            if missingTolerance then
-                local traits = missingTolerance.temperatureTolerance and "温度" or ""
-                if missingTolerance.humidityTolerance then
-                    traits = traits == "" and "湿度" or "温度和湿度"
-                end
-                print(traits .. "耐受性的全 5 基因不足两份，本轮配对后将使用适应性调整器。")
-            else
+            if not missingTolerance then
                 print("正在选配同种后代，继续固定温湿度耐受性。")
             end
             safeTransfer(droneSide, sideConfig.breeder, 1, droneSlot, droneContainer, "breeder")
             if archiveStorage and droneSide == sideConfig.storage then
                 archiveStorage.slots[droneSlot] = transposer.getStackInSlot(sideConfig.storage, droneSlot)
             end
-            safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
+            placeBreedingPrincess(sideConfig, sideConfig.output, princessSlot, "output", missingTolerance)
             archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage, excludedDroneSpecies)
             goto continue
         end
@@ -1829,7 +1846,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
             if utility.hasTargetGenes(princess, bestDrone, targetGenes, stabiliseTolerance) then
                 print("现有亲本可繁育出目标基因，继续繁育。")
                 missingTolerance = stabiliseTolerance and getMissingTolerance(princess, bestDrone)
-                archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage, excludedDroneSpecies)
+                archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage, excludedDroneSpecies, missingTolerance)
             else
                 local stockIndex = indexStorage(archiveStorage.size, archiveStorage.slots)
                 local nextDroneSlot, nextDrone = utility.findImprintedStockDrone(beeName, sideConfig, targetGenes, basePrincess, stockIndex)
@@ -1848,7 +1865,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                     end
                 end
                 missingTolerance = stabiliseTolerance and getMissingTolerance(princess, nextDrone)
-                safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
+                placeBreedingPrincess(sideConfig, sideConfig.output, princessSlot, "output", missingTolerance)
                 safeTransfer(sideConfig.storage, sideConfig.breeder, 1, nextDroneSlot, "storage", "breeder")
                 if archiveStorage and nextDroneSlot < archiveStorage.size then
                     archiveStorage.slots[nextDroneSlot] = transposer.getStackInSlot(sideConfig.storage, nextDroneSlot)
@@ -1864,7 +1881,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 missingTolerance = stabiliseTolerance and getMissingTolerance(princess, bestReserveDrone)
                 print("已找到备用雄蜂，基因评分：" .. bestReserveScore .. "/" .. config.targetSum)
                 safeTransfer(sideConfig.garbage, sideConfig.breeder, 1, bestReserveSlot, "garbage", "breeder")
-                safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
+                placeBreedingPrincess(sideConfig, sideConfig.output, princessSlot, "output", missingTolerance)
                 archiveStorage = storeStableOffspring(sideConfig, offspring, nil, archiveStorage, excludedDroneSpecies)
             else
                 print("找不到备用雄蜂，改用原品种的雄蜂。")
@@ -1875,7 +1892,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                     return false
                 end
                 missingTolerance = stabiliseTolerance and getMissingTolerance(princess, nextDrone)
-                safeTransfer(sideConfig.output, sideConfig.breeder, 1, princessSlot, "output", "breeder")
+                placeBreedingPrincess(sideConfig, sideConfig.output, princessSlot, "output", missingTolerance)
                 safeTransfer(sideConfig.storage, sideConfig.breeder, 1, baseDroneSlot, "storage", "breeder")
                 if archiveStorage and baseDroneSlot < archiveStorage.size then
                     archiveStorage.slots[baseDroneSlot] = transposer.getStackInSlot(sideConfig.storage, baseDroneSlot)
@@ -1885,10 +1902,10 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
         elseif (princessPureness + bestDronePureness) == 1 then
             print("后代可能失去原品种。")
             missingTolerance = stabiliseTolerance and getMissingTolerance(princess, bestDrone)
-            archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage, excludedDroneSpecies)
+            archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage, excludedDroneSpecies, missingTolerance)
         else
             missingTolerance = stabiliseTolerance and getMissingTolerance(princess, bestDrone)
-            archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage, excludedDroneSpecies)
+            archiveStorage = continueImprinting(sideConfig, princessSlot, bestDroneSlot, offspring, archiveStorage, excludedDroneSpecies, missingTolerance)
         end
         ::continue::
     end
@@ -2386,32 +2403,47 @@ local function findRecoveredQueen(sideConfig, recovery)
     return queenSlot, pendingScan or next(recovery.scans) ~= nil
 end
 
-local function waitForQueenOutput(sideConfig, recovery, timeout, requireScanned)
+local function findReturnedPrincess(sideConfig)
+    for slot = 1, transposer.getInventorySize(sideConfig.output) do
+        local item = transposer.getStackInSlot(sideConfig.output, slot)
+        if item and beeTypes[item.name] == "Princess" then
+            return slot
+        end
+    end
+end
+
+local function waitForToleranceOutput(sideConfig, recovery, timeout, requireScanned)
+    local beeName = recovery and "蜂后" or "公主蜂"
     local elapsedSeconds = 0
     local recoveryDeadline = (timeout or 0) + config.offspringScanTimeout
-    local queenWarned, scanWarned = false, false
+    local beeWarned, scanWarned = false, false
     while true do
-        local slot, pendingScan = findRecoveredQueen(sideConfig, recovery)
-        local queen = requireScanned and slot and transposer.getStackInSlot(sideConfig.output, slot)
-        local unreadable = requireScanned and slot and not (queen and queen.individual.active and queen.individual.inactive)
+        local slot, pendingScan
+        if recovery then
+            slot, pendingScan = findRecoveredQueen(sideConfig, recovery)
+        else
+            slot = findReturnedPrincess(sideConfig)
+        end
+        local bee = requireScanned and slot and transposer.getStackInSlot(sideConfig.output, slot)
+        local unreadable = requireScanned and slot and not (bee and bee.individual and bee.individual.active and bee.individual.inactive)
         if slot and not pendingScan and not unreadable then
             return slot
         end
         if not slot and timeout and elapsedSeconds >= timeout then
-            print("等待适应性调整器超时，正在触发拆除装置以取回蜂后。")
+            print("等待适应性调整器超时，正在触发拆除装置以取回" .. beeName .. "。")
             component.redstone.setOutput(sideConfig.acclimatiserBreaker, 15)
             os.sleep(config.blockBreakerRedstoneInterval)
             component.redstone.setOutput(sideConfig.acclimatiserBreaker, 0)
             timeout = nil
         end
         if elapsedSeconds >= recoveryDeadline then
-            if not slot and not queenWarned and not requireScanned then
-                print("未收到蜂后，请检查拆除装置与输送，并把本轮蜂后手动放回输出箱。")
-                queenWarned = true
+            if not slot and not beeWarned and not requireScanned then
+                print("未收到" .. beeName .. "，请检查拆除装置与输送，并把本轮" .. beeName .. "手动放回输出箱。")
+                beeWarned = true
             end
             if (pendingScan or (requireScanned and (not slot or unreadable))) and not scanWarned then
                 print(scanTimeoutMessage)
-                print("请将本轮已扫描的蜂后及回收蜜蜂放回输出箱。")
+                print("请将本轮已扫描的" .. beeName .. "及回收蜜蜂放回输出箱。")
                 scanWarned = true
             end
         end
@@ -2420,36 +2452,53 @@ local function waitForQueenOutput(sideConfig, recovery, timeout, requireScanned)
     end
 end
 
-local function adjustQueenTolerance(sideConfig, acclimatiserConfig, gene, machineSlot, machineName, isReady, improveTolerance, recovery)
+local function runToleranceMachine(sideConfig, acclimatiserConfig, machineSlot, machineName, recovery)
+    local pendingSlot = config.slot.scanner.ToBeAcc
+    safeTransfer(sideConfig.scanner, sideConfig.scanner, 1, pendingSlot, "ToBeAcc", machineName, machineSlot)
+    local slot = waitForToleranceOutput(sideConfig, recovery, acclimatiserConfig.timeout)
+    safeTransfer(sideConfig.output, sideConfig.scanner, 1, slot, "output", "ToBeAcc", pendingSlot)
+end
+
+adjustStagedPrincess = function(sideConfig, acclimatiserConfig, missingTolerance)
+    local slots = config.slot.scanner
+    local princess = transposer.getStackInSlot(sideConfig.scanner, slots.ToBeAcc)
+    assert(princess and beeTypes[princess.name] == "Princess", "未在待调整槽找到本轮公主蜂。")
+    if missingTolerance.temperatureTolerance then
+        print("温度耐受性的全 5 基因不足两份，正在将公主蜂送往温度调整器。")
+        runToleranceMachine(sideConfig, acclimatiserConfig, slots.TempAcc, "T+-Acc")
+    end
+    if missingTolerance.humidityTolerance then
+        print("湿度耐受性的全 5 基因不足两份，正在将公主蜂送往湿度调整器。")
+        runToleranceMachine(sideConfig, acclimatiserConfig, slots.HumAcc, "H+-Acc")
+    end
+    safeTransfer(sideConfig.scanner, sideConfig.breeder, 1, slots.ToBeAcc, "ToBeAcc", "breeder", 1)
+    print("已取回公主蜂并送入蜂箱配对。")
+end
+
+local function adjustQueenTolerance(sideConfig, acclimatiserConfig, machineSlot, machineName, isReady, recovery)
     local pendingSlot = config.slot.scanner.ToBeAcc
     local attempts = 0
     while true do
         local queen = transposer.getStackInSlot(sideConfig.scanner, pendingSlot)
-        if isReady(queen) and (not improveTolerance or attempts > 0 or countMaxToleranceAlleles(queen, gene) == 2) then
+        if isReady(queen) then
             return true
         end
         if attempts >= config.imprintToleranceAdjustmentLimit then
             return false
         end
 
-        safeTransfer(sideConfig.scanner, sideConfig.scanner, 1, pendingSlot, "scanner", machineName, machineSlot)
-        local queenSlot = waitForQueenOutput(sideConfig, recovery, acclimatiserConfig.timeout)
-        safeTransfer(sideConfig.output, sideConfig.scanner, 1, queenSlot, "output", "ToBeAcc", pendingSlot)
+        runToleranceMachine(sideConfig, acclimatiserConfig, machineSlot, machineName, recovery)
         attempts = attempts + 1
     end
 end
 
-function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, missingTolerance, excludedDroneSpecies, archiveStorage)
-    if not IsBeeCycleStarted(sideConfig) or (not missingTolerance and breeder.canBreed()) then
+function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, excludedDroneSpecies, archiveStorage)
+    if not IsBeeCycleStarted(sideConfig) or breeder.canBreed() then
         return
     end
     local recovery = {scans = {}, excludedDroneSpecies = excludedDroneSpecies, storage = archiveStorage}
     local pendingSlot = config.slot.scanner.ToBeAcc
-    if missingTolerance then
-        print("亲本缺少一项或多项全 5 耐受基因，正在检查蜂后能否补足……")
-    else
-        print("蜂后无法繁育，正在检查温湿度耐受性……")
-    end
+    print("蜂后无法繁育，正在检查温湿度耐受性……")
 
     -- The cycle may finish while canBreed() or the console output yields.
     if cycleIsDone(sideConfig) or not IsBeeCycleStarted(sideConfig) then
@@ -2460,33 +2509,28 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
     os.sleep(config.blockBreakerRedstoneInterval)
     component.redstone.setOutput(sideConfig.apiaryBreaker, 0)
     os.sleep(config.blockBreakerRedstoneInterval)
-    local queenSlot = waitForQueenOutput(sideConfig, recovery)
+    local queenSlot = waitForToleranceOutput(sideConfig, recovery)
     safeTransfer(sideConfig.output, sideConfig.scanner, 1, queenSlot, "output", "ToBeAcc", pendingSlot)
 
     local bee = transposer.getStackInSlot(sideConfig.scanner, pendingSlot)
     if not (bee.individual and bee.individual.active and bee.individual.inactive) then
         print("蜂后尚未扫描，正在送往扫描仪。")
         safeTransfer(sideConfig.scanner, sideConfig.scanner, 1, pendingSlot, "ToBeAcc", "scanner", 1)
-        queenSlot = waitForQueenOutput(sideConfig, recovery, nil, true)
+        queenSlot = waitForToleranceOutput(sideConfig, recovery, nil, true)
         safeTransfer(sideConfig.output, sideConfig.scanner, 1, queenSlot, "output", "ToBeAcc", pendingSlot)
     end
-    local temperatureOK = adjustQueenTolerance(sideConfig, acclimatiserConfig, "temperatureTolerance",
+    local temperatureOK = adjustQueenTolerance(sideConfig, acclimatiserConfig,
         config.slot.scanner.TempAcc, "T+-Acc", function(queen)
             local _, range = utility.getQueenHumidityAndTemperatureRange(queen)
             assert(range ~= nil, "无法读取蜂后的温度耐受范围。")
             return range.min <= acclimatiserConfig.temperature and acclimatiserConfig.temperature <= range.max
-        end, missingTolerance and missingTolerance.temperatureTolerance, recovery)
-    local humidityOK = adjustQueenTolerance(sideConfig, acclimatiserConfig, "humidityTolerance",
+        end, recovery)
+    local humidityOK = adjustQueenTolerance(sideConfig, acclimatiserConfig,
         config.slot.scanner.HumAcc, "H+-Acc", function(queen)
             local range = utility.getQueenHumidityAndTemperatureRange(queen)
             assert(range ~= nil, "无法读取蜂后的湿度耐受范围。")
             return range.min <= acclimatiserConfig.humidity and acclimatiserConfig.humidity <= range.max
-        end, missingTolerance and missingTolerance.humidityTolerance, recovery)
-
-    local adjustedQueen = transposer.getStackInSlot(sideConfig.scanner, pendingSlot)
-    if missingTolerance and temperatureOK and humidityOK and countMaxTolerance(adjustedQueen) < 4 then
-        print("本轮调整结束。正在送回蜂箱繁育，下一轮将按子代的耐受基因选配。")
-    end
+        end, recovery)
     local _, pendingScan = findRecoveredQueen(sideConfig, recovery)
     local deadline = computer.uptime() + config.offspringScanTimeout
     local warned = false
