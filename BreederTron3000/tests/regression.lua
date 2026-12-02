@@ -894,6 +894,33 @@ local function testBatchImprint()
     checked, operations, expectDeep, failStock = {}, {}, false, true
     run("imprint")
     assert(not next(checked) and #operations == 1 and operations[1] == 16)
+
+    local bred, cleanup = false, false
+    modules.shell.parse = function(mode, option) return {mode, "other"}, {noFinalImprint = option == "--noFinalImprint"} end
+    modules["lib.config"].breedingRetryLimit = 0
+    modules.component.transposer.getStackInSlot = function() return template end
+    util.listBeesInStorage = function()
+        local stock = {template = {Princess = 1, Drone = 32}}
+        if bred then stock.other = {Princess = 1, Drone = 32} end
+        return stock, template
+    end
+    util.createBreedingChain = function()
+        return {other = {allele1 = {name = "template"}, allele2 = {name = "template"}}}
+    end
+    util.confirmBreedingPlan = function() return true end
+    util.populateBee = function() return true end
+    util.breed = function() bred = true; return true end
+    util.returnRobotSupplies = function() end
+    util.imprintFromTemplate = function(name, _, genes, _, _, cleanExisting)
+        assert(name == "other" and genes == nil and cleanExisting)
+        cleanup = true
+        return false, 16
+    end
+    run("breed")
+    assert(bred and cleanup)
+    bred, cleanup = false, false
+    run("breed", "--noFinalImprint")
+    assert(bred and not cleanup)
 end
 
 local function testRobotPreparation()

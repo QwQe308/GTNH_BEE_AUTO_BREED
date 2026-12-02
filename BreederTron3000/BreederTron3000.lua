@@ -304,7 +304,7 @@ if programMode == "breed" then
                             os.sleep(5)
                         end
                         if not populateStock(beeName, 8) then return end
-                        util.imprintFromTemplate(beeName, sideConfig, nil, breeder, acclimatiserConfig, deepClean)
+                        util.imprintFromTemplate(beeName, sideConfig, nil, breeder, acclimatiserConfig, true)
                     end
                     if not populateStock(beeName, 32) then return end
                     breedingChain[beeName] = nil
