@@ -92,9 +92,9 @@ config.slot = {
 -- time between block breaker redstone high->low
 config.blockBreakerRedstoneInterval = 0.2
 
-config.imprintToleranceCycleLimit = 32
+config.imprintToleranceCycleLimit = 48
 config.queenToleranceAdjustmentLimit = 3 -- Temperature and humidity passes per queen.
-config.breedingRetryLimit = 3
+config.breedingRetryLimit = 6
 config.offspringScanTimeout = 120 -- Seconds without new readable offspring in the output chest.
 
 -- With mutatron and imprinter, when we get a bee that has a gene in this list, 
