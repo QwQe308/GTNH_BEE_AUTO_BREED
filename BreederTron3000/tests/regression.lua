@@ -1404,7 +1404,14 @@ local function testInstaller()
     }
     local shell = {
         getWorkingDirectory = function() return "/home" end,
-        parse = function(...) return {...}, {} end,
+        parse = function(...)
+            local args, flags = {}, {}
+            for _, arg in ipairs({...}) do
+                local flag = arg:match("^%-%-(.+)$")
+                if flag then flags[flag] = true else args[#args + 1] = arg end
+            end
+            return args, flags
+        end,
         execute = function(command)
             if command == "reboot" then return true end
             local path = assert(command:match("'([^']+)'$"))
@@ -1423,7 +1430,13 @@ local function testInstaller()
         require = function(name) return ({shell = shell, filesystem = filesystem})[name] end,
         print = function() end,
         loadfile = function(path)
-            if path == "/bin/wget.lua" then return function() end end
+            if path == "/bin/wget.lua" then
+                return function(_, url, dest)
+                    assert(url:match("/git/ref/heads/test$"))
+                    files[dest] = '{"ref":"refs/heads/test","object":{"sha":"' .. string.rep("a", 40) .. '"}}'
+                    return true
+                end
+            end
             return load(assert(files[path]))
         end,
         io = {
@@ -1457,11 +1470,75 @@ local function testInstaller()
     assert(install("test", sha) == nil)
     assert(files["/home/lib/config.lua.previous"] == "original config")
     assert(files["/home/.breedertron-version"] == "test " .. sha .. "\n")
+    assert(files["/home/update.lua"] and files["/home/setup.lua"])
+    assert(install("--robot", "--no-reboot", "--verify-head", "test", string.rep("b", 40)) == 1)
+    assert(not files["/home/.breedertron-robot-version"])
+    assert(install("--robot", "--no-reboot", "--verify-head", "test", sha) == sha)
+    assert(files["/home/.breedertron-robot-version"] == "test " .. sha .. "\n")
     assert(not dirs[stage])
+end
+
+local function testUpdateCommand()
+    local sha = string.rep("b", 40)
+    local branch, notified
+    local env = setmetatable({
+        package = {loaded = {}},
+        print = function() end,
+        io = {stderr = {write = function() end}},
+        loadfile = function(path)
+            assert(path == "setup.lua")
+            return function(requested, flag)
+                assert(flag == "--no-reboot")
+                branch = requested
+                return sha
+            end
+        end,
+        require = function(name)
+            assert(name == "lib.utility")
+            return {updateRobot = function(requested, revision)
+                assert(requested == branch and revision == sha)
+                notified = true
+                return true
+            end}
+        end
+    }, {__index = _G})
+    local update = assert(load(read("update.lua"), "update", "t", env))
+    assert(update("-test") == nil and branch == "test" and notified)
+    notified = false
+    assert(update() == nil and branch == "main" and notified)
+    notified = false
+    assert(update("-other") == 1 and not notified)
+
+    local replied = false
+    local modem = {address = "robot", isWireless = function() return true end,
+        open = function(port) assert(port == 3000) end,
+        send = function(address, port, command, id, ok, revision)
+            assert(address == "computer" and port == 3001 and command == "update" and id == "request" and ok and revision == sha)
+            replied = true
+        end}
+    local modules = {
+        component = {robot = {}, modem = modem},
+        event = {pull = function()
+            return "modem_message", "robot", "computer", 3000, 0, "update", "request", "test", sha
+        end},
+        ["lib.robotUtil"] = {port = 3000, computerPort = 3001, returnSupplies = function() return true end}
+    }
+    env.require = function(name) return assert(modules[name]) end
+    env.loadfile = function(path)
+        if path == "robot.lua" then return function() assert(replied); return "restarted" end end
+        assert(path == "setup.lua")
+        return function(robot, noReboot, verifyHead, requested, revision)
+            assert(robot == "--robot" and noReboot == "--no-reboot" and verifyHead == "--verify-head")
+            assert(requested == "test" and revision == sha)
+            return revision
+        end
+    end
+    assert(assert(load(read("robot.lua"), "robot", "t", env))() == "restarted")
 end
 
 testBreeding()
 testBatchImprint()
 testRobotPreparation()
 testInstaller()
+testUpdateCommand()
 print("BreederTron3000 regression checks passed")

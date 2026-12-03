@@ -1025,7 +1025,10 @@ local function requestRobot(address, command, ...)
     else
         modem.broadcast(config.robotPort, command, id)
     end
-    local deadline = computer.uptime() + ((command == "prepare" or command == "brew") and 120 or command == "returnSupplies" and 30 or 5)
+    local timeout = command == "update" and 180
+        or (command == "prepare" or command == "brew") and 120
+        or command == "returnSupplies" and 30 or 5
+    local deadline = computer.uptime() + timeout
     local remaining = deadline - computer.uptime()
     while remaining > 0 do
         local signal, receiver, sender, port, _, reply, replyId, success, extra, placed, reason, status =
@@ -1051,6 +1054,19 @@ function utility.findRobot()
         robotCanReturnSupplies[address] = canReturnSupplies
         return address
     end
+end
+
+function utility.updateRobot(branch, revision)
+    if not modem or not modem.isWireless() then
+        return false, "主电脑没有可用的无线网卡。"
+    end
+    modem.open(config.port)
+    local address = utility.findRobot()
+    if not address then return false, "未找到正在运行的机器人。" end
+    print("正在等待机器人更新……")
+    local ok, _, installed, _, reason = requestRobot(address, "update", branch, revision)
+    if ok and installed == revision then return true end
+    return false, reason or "机器人未确认更新，请检查连接和机器人脚本版本。"
 end
 
 local function chooseNumber(prompt, options)

@@ -27,6 +27,21 @@ while true do
     if receiver == modem.address and port == robotUtil.port and type(id) == "string" then
         if command == "check" then
             modem.send(sender, robotUtil.computerPort, command, id, robotUtil.check())
+        elseif command == "update" and (argument == "main" or argument == "test")
+            and type(block) == "string" and #block == 40 and block:match("^%x+$") then
+            local ok, installed, reason = pcall(function()
+                local returned, failure = robotUtil.returnSupplies()
+                if not returned then return nil, failure end
+                local result = assert(loadfile("setup.lua"))("--robot", "--no-reboot", "--verify-head", argument, block)
+                if result ~= block then return nil, "机器人安装失败，请查看机器人日志。" end
+                return result
+            end)
+            if not ok then reason, installed = tostring(installed), nil end
+            modem.send(sender, robotUtil.computerPort, command, id, installed ~= nil, installed or "", false, reason or "")
+            if installed then
+                package.loaded["lib.robotUtil"] = nil
+                return assert(loadfile("robot.lua"))()
+            end
         elseif command == "brewOptions" then
             local ok, success, choices, free, reason = pcall(robotUtil.brewOptions, argument, block)
             if not ok then reason, success, choices, free = tostring(success), false, "", 0 end

@@ -37,7 +37,8 @@ local function download(url, path)
 end
 
 local versionFile = robot and ".breedertron-robot-version" or ".breedertron-version"
-local scripts = robot and {"lib/robotUtil.lua", "robot.lua"} or {"lib/config.lua", "lib/beeGenes.lua", "lib/utility.lua", "BreederTron3000.lua"}
+local scripts = robot and {"lib/robotUtil.lua", "robot.lua", "setup.lua"}
+    or {"lib/config.lua", "lib/beeGenes.lua", "lib/utility.lua", "BreederTron3000.lua", "setup.lua", "update.lua"}
 local journal = staged("journal")
 local committed = staged("committed")
 
@@ -132,15 +133,17 @@ end
 mark(stage)
 
 local function install()
-    if not revision then
+    if not revision or flags["verify-head"] then
         local url = "https://api.github.com/repos/" .. repo .. "/git/ref/heads/" .. branch
         local response = staged("branch.json")
         assert(wget("-fQ", proxy .. url, response) or wget("-fQ", url, response),
             "无法查询分支版本。可传入该分支的完整提交 SHA。")
         local ref = readFile(response)
         local resolvedRef = ref:match('"ref"%s*:%s*"([^"]+)"')
-        revision = ref:match('"sha"%s*:%s*"(%x+)"')
-        assert(resolvedRef == "refs/heads/" .. branch and revision and #revision == 40, "无法确认请求的分支版本。")
+        local head = ref:match('"sha"%s*:%s*"(%x+)"')
+        assert(resolvedRef == "refs/heads/" .. branch and head and #head == 40, "无法确认请求的分支版本。")
+        assert(not revision or revision == head, "分支版本已变化，请在主电脑重新运行 update。")
+        revision = head
     end
 
     print("正在安装 " .. branch .. "，版本 " .. revision)
@@ -210,6 +213,9 @@ if not ok then
 end
 
 print("安装完成。分支 " .. branch .. "，版本 " .. revision)
+if flags["no-reboot"] then
+    return revision
+end
 if robot then
     local configured, failure = pcall(function()
         return assert(loadfile(filesystem.concat(root, "robot.lua")))("--configure")

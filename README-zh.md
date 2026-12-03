@@ -35,6 +35,8 @@ wget -f https://gh-proxy.org/https://raw.githubusercontent.com/QwQe308/GTNH_BEE_
 
 安装器会显示当前安装的提交版本，下载齐全后自动替换旧脚本。`sideConfig.lua` 和 `acclimatiserConfig.lua` 会保留。若新版自带的 `lib/config.lua` 有变化，旧文件会另存为 `lib/config.lua.previous` 或带编号的备份，便于找回手动修改。
 
+主电脑和机器人都安装过支持联动更新的版本后，在主电脑的安装目录运行 `update` 更新 `main`，运行 `update -test` 更新 `test`。主电脑安装成功后，会通知正在运行 `robot` 的机器人更新到同一提交。机器人需要互联网卡和网络连接，更新成功后会重新进入监听，并保留原有配置。旧版主电脑和机器人需要先分别使用对应分支的安装器升级一次。
+
 将 4 个箱子、蜂箱紧贴转运器，算上线缆会把转运器的6个面都用完。
 首次启动时，你需要提供所有容器相对于转运器的方向：
 1. 仓库 ("storage"), 用于储存所有纯种雄蜂和公主蜂 
