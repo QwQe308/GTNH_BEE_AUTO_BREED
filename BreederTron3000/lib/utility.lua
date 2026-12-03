@@ -312,6 +312,7 @@ end
 --Converts a princess to the given bee type
 --Assumes bee is scanned (Only scanned bees expose genes)
 local waitForBeeCycle
+local maxTolerance = "BOTH_5"
 
 local function getConversionDroneSpecies(bee, beeName, targetSpecies)
     local _, kind = utility.getItemName(bee)
@@ -346,7 +347,7 @@ local function findConversionDrones(storage, size, beeName, targetSpecies, targe
     return candidates, total, targetSpecies, targetGenes
 end
 
-function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclimatiserConfig)
+function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclimatiserConfig, forImprint)
     print("正在将公主蜂转换为 " .. beeName)
     local princess = transposer.getStackInSlot(sideConfig.breeder, 1)
     local storageSize = transposer.getInventorySize(sideConfig.storage)
@@ -394,6 +395,17 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
         return false
     end
 
+    -- Climate rescue may change tolerance while the princess is being converted.
+    local conversionGenes
+    if not forImprint then
+        conversionGenes = {}
+        for gene, allele in pairs(targetGenes) do
+            if (gene ~= "temperatureTolerance" and gene ~= "humidityTolerance") or allele == maxTolerance then
+                conversionGenes[gene] = allele
+            end
+        end
+    end
+
     local princessName = utility.getItemName(princess)
     print("正在将 " .. princessName .. " 公主蜂转换为 " .. beeName)
     safeTransfer(sideConfig.storage, sideConfig.breeder, 1, droneSlot, "storage", "breeder", 2)
@@ -407,7 +419,7 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
 
     while true do
         waitForBeeCycle(sideConfig, breeder, acclimatiserConfig)
-        local converted, slot = utility.checkPrincess(sideConfig, beeName, targetSpecies.uid, targetGenes)
+        local converted, slot = utility.checkPrincess(sideConfig, beeName, targetSpecies.uid, conversionGenes)
         if slot then
             for i = 3, 9 do
                 local item = transposer.getStackInSlot(sideConfig.breeder, i)
@@ -421,7 +433,7 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
                 print(beeName .. " 公主蜂已移至存储箱。")
                 return true
             end
-            print("公主蜂尚未与目标雄蜂基因完全一致，继续转换。")
+            print("公主蜂尚未达到目标基因，继续转换。")
             droneSlot = nextDroneSlot() or refreshDroneSlot()
             if not droneSlot then
                 print("转换用雄蜂已用完。请补充与本轮目标雄蜂基因完全一致的已扫描纯合雄蜂。公主蜂保留在输出箱。")
@@ -467,8 +479,6 @@ waitForBeeCycle = function(sideConfig, breeder, acclimatiserConfig, verifiedMaxT
         end
     end
 end
-
-local maxTolerance = "BOTH_5"
 
 local function countMaxToleranceAlleles(bee, gene)
     local individual = bee and bee.individual

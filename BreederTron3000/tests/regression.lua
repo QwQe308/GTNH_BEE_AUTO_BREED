@@ -295,6 +295,10 @@ local function testBreeding()
     original.individual.displayName = "other"
     inventories.storage[1] = original
     inventories.storage[4], inventories.storage[5] = bee("Drone", 1), bee("Drone", 1)
+    for _, slot in ipairs({4, 5}) do
+        inventories.storage[slot].individual.active.temperatureTolerance = "NONE"
+        inventories.storage[slot].individual.active.humidityTolerance = "BOTH_5"
+    end
     local lowFertilityDrone = bee("Drone", 1)
     lowFertilityDrone.individual.active.fertility = 1
     inventories.storage[2] = lowFertilityDrone
@@ -323,6 +327,8 @@ local function testBreeding()
             generation = generation + 1
             inventories.breeder[1], inventories.breeder[2] = nil, nil
             inventories.breeder[3] = bee("Princess", 1)
+            inventories.breeder[3].individual.active.temperatureTolerance = "BOTH_5"
+            inventories.breeder[3].individual.active.humidityTolerance = "BOTH_5"
             if generation == 1 then
                 -- The species is already pure, but the failed cross left fertility 1.
                 inventories.breeder[3].individual.active.fertility = 1
@@ -337,8 +343,16 @@ local function testBreeding()
     assert(inventories.storage[2] == lowFertilityDrone)
     assert(inventories.storage[1].individual.active.fertility == 2
         and inventories.storage[1].individual.inactive.fertility == 2)
+    assert(inventories.storage[1].individual.active.temperatureTolerance == "BOTH_5")
     assert(inventories.storage[3] == wrongSpecies and inventories.storage[160])
     assert(storageReads <= 165, "conversion should read the large inventory only once")
+    generation = 0
+    inventories.storage[1] = original
+    inventories.storage[4] = bee("Drone", 1)
+    inventories.storage[4].individual.active.temperatureTolerance = "NONE"
+    assert(util.convertPrincess("target", side, 1, nil, nil, true))
+    assert(generation == 1 and inventories.storage[1].individual.displayName == "target")
+    assert(inventories.storage[1].individual.active.fertility == 1)
     transposer.getInventorySize, transposer.getStackInSlot, transposer.transferItem = oldSize, oldRead, oldTransfer
     assert(not util.breed("target", pair, side))
 

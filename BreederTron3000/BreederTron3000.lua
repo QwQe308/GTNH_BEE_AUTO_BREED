@@ -380,10 +380,9 @@ elseif imprintMode then
             return
         end
         if targetCount.Princess == nil then
-            if not util.convertPrincess(targetBee, sideConfig, nil, breeder, acclimatiserConfig) then
+            if not util.convertPrincess(targetBee, sideConfig, nil, breeder, acclimatiserConfig, true) then
                 return
             end
-            if not populateStock(targetBee, 8) then return end
         end
         imprintAndPopulate(targetBee)
     else
@@ -403,10 +402,9 @@ elseif imprintMode then
             end
             local _, drone = util.findBeeWithType(name, "Drone", sideConfig)
             if drone and not util.isGeneticallyEquivalent(drone, drone, targetGenes, true) then
-                if not util.convertPrincess(name, sideConfig, nil, breeder, acclimatiserConfig) then
+                if not util.convertPrincess(name, sideConfig, nil, breeder, acclimatiserConfig, true) then
                     goto continue
                 end
-                if not populateStock(name, 8) then return end
                 imprintAndPopulate(name)
             else
                 print(string.format("%s 蜜蜂已有模板基因，跳过压印。", name))
