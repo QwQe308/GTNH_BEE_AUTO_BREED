@@ -93,6 +93,7 @@ config.slot = {
 config.blockBreakerRedstoneInterval = 0.2
 
 config.imprintToleranceCycleLimit = 32
+config.queenToleranceAdjustmentLimit = 3 -- Temperature and humidity passes per queen.
 config.breedingRetryLimit = 3
 config.offspringScanTimeout = 120 -- Seconds without new readable offspring in the output chest.
 

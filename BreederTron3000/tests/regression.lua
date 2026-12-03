@@ -54,6 +54,7 @@ local function testBreeding()
     local cfg = {
         offspringScanTimeout = 2,
         imprintToleranceCycleLimit = 1,
+        queenToleranceAdjustmentLimit = 3,
         port = 3001,
         robotPort = 3000,
         blockBreakerRedstoneInterval = 0.1,
@@ -215,15 +216,16 @@ local function testBreeding()
     local adjustmentSettings = {useAcclimatiser = true, timeout = 1}
     sleepAction = function(seconds)
         if seconds == 1 then
-            assert(pulses == 1)
             polls = polls + 1
             canBreed = polls == 3
         end
     end
     assert(util.adjustToleranceIfNeeded({canBreed = function() return canBreed end}, side, adjustmentSettings))
-    assert(polls == 3 and pulses == 1 and inventories.breeder[1])
-    assert(climateTransfers[1] == cfg.slot.scanner.TempAcc and climateTransfers[2] == cfg.slot.scanner.HumAcc
-        and #climateTransfers == 2)
+    assert(polls == 3 and pulses == 3 and inventories.breeder[1])
+    assert(#climateTransfers == 6)
+    for slot = 1, #climateTransfers, 2 do
+        assert(climateTransfers[slot] == cfg.slot.scanner.TempAcc and climateTransfers[slot + 1] == cfg.slot.scanner.HumAcc)
+    end
     assert(table.concat(log, "\n"):find("蜂后无法繁育", 1, true))
     local _, interventionWarnings = table.concat(log, "\n"):gsub("仍无法繁育", "")
     assert(interventionWarnings == 1)
@@ -236,7 +238,7 @@ local function testBreeding()
         return false
     end}
     assert(not util.adjustToleranceIfNeeded(apiary, side, {}))
-    assert(inventories.breeder[9] == finishedPrincess and pulses == 1)
+    assert(inventories.breeder[9] == finishedPrincess and pulses == 3)
     assert(#log == 0, "a finished cycle should not be reported as blocked")
 
     inventories.breeder = {[1] = bee("Queen", 1)}
@@ -253,8 +255,8 @@ local function testBreeding()
         return false
     end}
     assert(util.adjustToleranceIfNeeded(apiary, side, adjustmentSettings))
-    assert(climateChecks == 2 and pulses == 2)
-    assert(#climateTransfers == 4)
+    assert(climateChecks == 2 and pulses == 4)
+    assert(#climateTransfers == 8)
     assert(not table.concat(log, "\n"):find("仍无法繁育", 1, true))
     pulses = 1
     env.print = previousPrint

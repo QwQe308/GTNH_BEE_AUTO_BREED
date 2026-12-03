@@ -2568,15 +2568,7 @@ adjustStagedPrincess = function(sideConfig, acclimatiserConfig, missingTolerance
     print("已取回公主蜂并送入蜂箱配对。")
 end
 
-function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, excludedDroneSpecies, archiveStorage)
-    if not IsBeeCycleStarted(sideConfig) or breeder.canBreed() then
-        return
-    end
-    -- canBreed() can return false because the queen just finished her cycle.
-    if cycleIsDone(sideConfig) or not IsBeeCycleStarted(sideConfig) then
-        return
-    end
-    local recovery = {scans = {}, excludedDroneSpecies = excludedDroneSpecies, storage = archiveStorage}
+local function adjustQueenOnce(sideConfig, acclimatiserConfig, recovery)
     local pendingSlot = config.slot.scanner.ToBeAcc
     component.redstone.setOutput(sideConfig.apiaryBreaker, 15)
     os.sleep(config.blockBreakerRedstoneInterval)
@@ -2604,7 +2596,20 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
     end
     safeTransfer(sideConfig.scanner, sideConfig.breeder, 1, pendingSlot, "scanner", "breeder")
     print("调整后的蜂后已移至蜂箱。")
+end
 
+function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, excludedDroneSpecies, archiveStorage)
+    if not IsBeeCycleStarted(sideConfig) or breeder.canBreed() then
+        return
+    end
+    -- canBreed() can return false because the queen just finished her cycle.
+    if cycleIsDone(sideConfig) or not IsBeeCycleStarted(sideConfig) then
+        return
+    end
+    local recovery = {scans = {}, excludedDroneSpecies = excludedDroneSpecies, storage = archiveStorage}
+    local limit = config.queenToleranceAdjustmentLimit or 3
+    local attempts = 1
+    adjustQueenOnce(sideConfig, acclimatiserConfig, recovery)
     local waitingForPlayer = false
     local warned = false
     while true do
@@ -2622,9 +2627,14 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
                 break
             end
             if IsBeeCycleStarted(sideConfig) then
-                print("警告：蜂后调整耐受性后仍无法繁育，请检查蜂后和蜂箱环境。")
-                print("正在等待人工处理。请检查温湿度、所需花卉等繁育条件，并将蜂后留在蜂箱内。恢复繁育后将自动继续。")
-                waitingForPlayer = true
+                if attempts < limit then
+                    attempts = attempts + 1
+                    adjustQueenOnce(sideConfig, acclimatiserConfig, recovery)
+                else
+                    print("蜂后经过 " .. attempts .. " 轮耐受性调整后仍无法繁育。")
+                    print("正在等待人工处理。请检查温湿度、所需花卉等繁育条件，并将蜂后留在蜂箱内。恢复繁育后将自动继续。")
+                    waitingForPlayer = true
+                end
             end
         end
         os.sleep(1)
