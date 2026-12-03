@@ -927,6 +927,7 @@ local function testBatchImprint()
         return {other = {allele1 = {name = "template"}, allele2 = {name = "template"}}}
     end
     util.confirmBreedingPlan = function() return true end
+    util.getStockFertility = function() return 2 end
     util.populateBee = function() return true end
     util.breed = function() bred = true; return true end
     util.returnRobotSupplies = function() end
@@ -940,6 +941,33 @@ local function testBatchImprint()
     bred, cleanup = false, false
     run("breed", "--noFinalImprint")
     assert(bred and not cleanup)
+
+    modules["lib.config"].breedingRetryLimit = 1
+    template.size, template.individual.active.fertility = 8, 4
+    local attempts, imprints, expanded = 0, 0, false
+    local fertility
+    util.breed = function()
+        attempts, bred, fertility = attempts + 1, true, 1
+        return true
+    end
+    util.getStockFertility = function(name) return name == "other" and fertility or 4 end
+    util.imprintFromTemplate = function(name, _, genes, _, climate, clean, retry)
+        assert(name == "other" and genes.fertility == 4 and climate == acclimatiser and clean and retry)
+        imprints = imprints + 1
+        if imprints == 1 then return false end
+        fertility = 4
+        return true
+    end
+    util.populateBee = function(name, _, count)
+        if name == "other" then
+            assert(fertility == 4 and count == 32)
+            expanded = true
+        end
+        return true
+    end
+    bred = false
+    run("breed")
+    assert(attempts == 2 and imprints == 2 and expanded)
 end
 
 local function testRobotPreparation()
@@ -1251,10 +1279,14 @@ local function testRobotPreparation()
     operations = {}
     assert(not util.prepare("unknown", nil, "Occurs within a River biome."))
     assert(#operations == 0)
+    util.check()
     ok, condition = util.prepare("unknown", nil, "Occurs within a Plains biome.", "Requires temperature between Hot and Hellish.")
     assert(ok and condition == "Occurs within a Plains biome.\nRequires temperature between Hot and Hellish.")
     assert(table.concat(operations, ",") == "forward,throw,back")
     operations = {}
+    local reused
+    ok, condition, _, _, reused = util.prepare("Rural", nil, "Occurs within a plains biome.")
+    assert(ok and condition == "Occurs within a plains biome." and reused == "climateReused" and #operations == 0)
     ok, condition = util.prepare("unknown", nil, "Requires Warm temperature.", "Requires Damp humidity.")
     assert(ok and condition == "Requires Warm temperature.\nRequires Damp humidity.")
     assert(table.concat(operations, ",") == "forward,throw,back")

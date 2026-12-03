@@ -1211,7 +1211,7 @@ local function prepareBreedingStep(robotAddress, beeName, foundation, foundation
     local handled = {}
     if robotCanPrepare[robotAddress] then
         print("正在等待机器人准备突变条件……")
-        local success, _, covered, placed, reason =
+        local success, _, covered, placed, reason, status =
             requestBreedingPreparation(robotAddress, "prepare", beeName, foundation, requirements, step)
         if success == nil then
             print("机器人准备超时，请检查机器人位置和连接。")
@@ -1226,7 +1226,7 @@ local function prepareBreedingStep(robotAddress, beeName, foundation, foundation
             handled[foundationCondition] = true
         end
         if type(covered) == "string" and covered ~= "" then
-            print("机器人已投掷季节变迁之酿。")
+            print(status == "climateReused" and "沿用机器人最近设置的群系。" or "机器人已投掷季节变迁之酿。")
             markCovered(handled, covered)
         end
     elseif foundation then
@@ -1773,7 +1773,17 @@ local function templateMatches(bee, genes)
         or utility.areGenesEqual({active = genes, inactive = bee.individual.active}))
 end
 
-function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder, acclimatiserConfig, deepClean)
+function utility.getStockFertility(beeName, sideConfig)
+    local stock = getStorageIndex(sideConfig)
+    for _, slot in ipairs(getBeeSlots(stock, beeName, "Princess")) do
+        local princess = stock.slots[slot]
+        if princess.individual.active and princess.individual.inactive then
+            return princess.individual.active.fertility
+        end
+    end
+end
+
+function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder, acclimatiserConfig, deepClean, retryOnFailure)
     local stock = getStorageIndex(sideConfig)
     local size = stock.size
     local templateDrone = transposer.getStackInSlot(sideConfig.storage, size)
@@ -1834,6 +1844,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     local pairHasMaxTolerance = stabiliseTolerance and countMaxTolerance(basePrincess) == 4 and countMaxTolerance(baseDrone) == 4
     local stabilisingTolerance = stabiliseTolerance and not pairHasMaxTolerance
     local toleranceCycles = 0
+    local imprintCycles = 0
 
     local useBaseDrone = stabilisingTolerance or (pairHasMaxTolerance and utility.hasTargetGenes(basePrincess, baseDrone, targetGenes))
     local firstDroneSlot = stockSlot or (useBaseDrone and baseDroneSlot or size)
@@ -1841,11 +1852,24 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
     if sameTemplateSpecies and firstDroneSlot == size and templateDrone.size == 1 then
         firstDroneSlot, firstDrone = baseDroneSlot, baseDrone
     end
+    if retryOnFailure and firstDroneSlot == size and templateDrone.size <= 1 then
+        print("模板槽至少需要两只雄蜂，以保留一只模板。")
+        return false
+    end
     if stockSlot then
         print("使用已压印的同种雄蜂配对。")
     end
     -- Reuse the initial inventory read for selection and offspring storage throughout this imprint.
     local archiveStorage = archiveView(sideConfig, stock)
+    local function preserveOffspring(offspring)
+        for slot, bee in pairs(offspring) do
+            if isExcludedDrone(bee, excludedDroneSpecies) then
+                safeTransfer(sideConfig.output, sideConfig.garbage, bee.size, slot, "output", "garbage")
+            else
+                storeRecoveredBee(sideConfig, slot, bee.size, archiveStorage)
+            end
+        end
+    end
     local missingTolerance = stabiliseTolerance and getMissingTolerance(basePrincess, firstDrone)
     placeBreedingPrincess(sideConfig, sideConfig.storage, basePrincessSlot, "storage", missingTolerance)
     safeTransfer(sideConfig.storage, sideConfig.breeder, 1, firstDroneSlot, "storage", "breeder")
@@ -1903,14 +1927,7 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
             toleranceCycles = toleranceCycles + 1
             if toleranceCycles >= config.imprintToleranceCycleLimit then
                 print("多轮自交后仍未固定温湿度耐受性，已将本轮后代送回存储箱。")
-                local storage = archiveView(sideConfig)
-                for slot, bee in pairs(offspring) do
-                    if isExcludedDrone(bee, excludedDroneSpecies) then
-                        safeTransfer(sideConfig.output, sideConfig.garbage, bee.size, slot, "output", "garbage")
-                    else
-                        storeRecoveredBee(sideConfig, slot, bee.size, storage)
-                    end
-                end
+                preserveOffspring(offspring)
                 return false
             end
         end
@@ -1958,6 +1975,12 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
             storeStableOffspring(sideConfig, offspring, nil, storage, excludedDroneSpecies)
             return true
         end
+        imprintCycles = imprintCycles + 1
+        if retryOnFailure and imprintCycles >= config.imprintToleranceCycleLimit then
+            print("压印已达轮次上限，正在归档本轮后代。")
+            preserveOffspring(offspring)
+            return false
+        end
 
         if (princessPureness + bestDronePureness) == 4 then
             print("公主蜂和雄蜂均为原品种的纯合子。")
@@ -1974,6 +1997,11 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                     print("现有亲本无法繁育出目标基因，改用模板雄蜂。")
                     nextDroneSlot = size
                     nextDrone = transposer.getStackInSlot(sideConfig.storage, size)
+                    if retryOnFailure and (not templateMatches(nextDrone, templateGenes) or nextDrone.size <= 1) then
+                        print("模板雄蜂余量不足，已保留本轮后代。")
+                        preserveOffspring(offspring)
+                        return false
+                    end
                     if not templateMatches(nextDrone, templateGenes) or (sameTemplateSpecies and nextDrone.size <= 1) then
                         print("请补充与本轮目标基因相符的已扫描模板雄蜂。")
                         repeat
@@ -2005,7 +2033,11 @@ function utility.imprintFromTemplate(beeName, sideConfig, templateGenes, breeder
                 print("找不到备用雄蜂，改用原品种的雄蜂。")
                 local nextDrone = transposer.getStackInSlot(sideConfig.storage, baseDroneSlot)
                 if not nextDrone or (sameTemplateSpecies and baseDroneSlot == size and nextDrone.size <= 1) then
-                    storeStableOffspring(sideConfig, offspring, bestDroneSlot, archiveStorage, excludedDroneSpecies)
+                    if retryOnFailure then
+                        preserveOffspring(offspring)
+                    else
+                        storeStableOffspring(sideConfig, offspring, bestDroneSlot, archiveStorage, excludedDroneSpecies)
+                    end
                     print("原品种的雄蜂已用完，程序终止。")
                     return false
                 end

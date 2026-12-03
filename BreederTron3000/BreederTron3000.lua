@@ -202,9 +202,13 @@ local function replenishStock()
     for name,data in pairs(beeCount) do
         if (not imprintMode or targetBee == nil or name == targetBee) and data["Princess"] ~= nil and data["Drone"] ~= nil then
             if (stabiliseTolerance or data["Drone"] < 16) and (not imprintMode or needsImprintStock(name)) then
+                if programMode == "breed" and util.getStockFertility(name, sideConfig) == 1 then
+                    goto continue
+                end
                 if not populateStock(name, 16) then return false end
             end
         end
+        ::continue::
     end
     return true
 end
@@ -251,7 +255,12 @@ if programMode == "breed" then
                     print("现有蜜蜂无法育种 " .. beeName .. "。跳过并尝试育种其父代种")
                 elseif beeCount[parent1].Drone ~= nil and beeCount[parent2].Drone ~= nil then
                     local success, reason
+                    local imprintedEarly = false
+                    local shouldImprint = hasTemplates
+                        and not (beeName == targetBee and flags.noFinalImprint)
+                        and not (beeName ~= targetBee and flags.onlyFinalImprint)
                     for attempt = 1, config.breedingRetryLimit + 1 do
+                        local retryImprint = false
                         local first, second = beeCount[parent1], beeCount[parent2]
                         if not (first and first.Drone and second and second.Drone) then
                             print("可用亲本已耗尽，停止育种 " .. beeName .. "。")
@@ -273,11 +282,44 @@ if programMode == "breed" then
                         else
                             success, reason = util.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig)
                         end
+                        if success and shouldImprint and util.getStockFertility(beeName, sideConfig) == 1 then
+                            if not stabiliseTolerance then
+                                print("请先启用适应性调整器，以固定新蜂种的全 5 耐受性。新蜂种已留在存储箱。")
+                                return
+                            end
+                            local template = transposer.getStackInSlot(sideConfig.storage, storageSize)
+                            local genes = template and template.individual and template.individual.active
+                            if not genes or not genes.fertility or genes.fertility <= 1 then
+                                print("请提供繁殖力大于 1 的已扫描模板雄蜂。新蜂种已留在存储箱。")
+                                return
+                            end
+                            if template.size <= 1 then
+                                print("请在模板槽放入至少两只雄蜂。新蜂种已留在存储箱。")
+                                return
+                            end
+                            print(beeName .. " 的繁殖力为 1，先固定耐受性并压印模板，再补充留种。")
+                            local imprinted, matching = util.imprintFromTemplate(
+                                beeName, sideConfig, genes, breeder, acclimatiserConfig, true, true)
+                            imprintedEarly = (imprinted or matching ~= nil)
+                                and (util.getStockFertility(beeName, sideConfig) or 0) > 1
+                            success = imprintedEarly
+                            if not success then
+                                reason = "retry"
+                                retryImprint = true
+                                print("压印未获得可扩繁的留种配对，正在重新检查杂交亲本。")
+                            end
+                        end
                         if reason ~= "retry" or attempt > config.breedingRetryLimit then
                             break
                         end
-                        print("诱变失败，正在重新检查亲本库存。")
                         beeCount = util.listBeesInStorage(sideConfig, true)
+                        if retryImprint then
+                            local left, right = beeCount[parent1], beeCount[parent2]
+                            if not ((left and left.Princess) or (right and right.Princess)) then
+                                print("缺少原路线的备用公主蜂，已保留仓库中的蜜蜂。")
+                                return
+                            end
+                        end
                     end
                     beeCount = util.listBeesInStorage(sideConfig, true)
                     local result = beeCount[beeName]
@@ -298,7 +340,7 @@ if programMode == "breed" then
                             end
                         beeCount = util.listBeesInStorage(sideConfig, true, nil, true)
                     end
-                    if hasTemplates and (not (beeName == targetBee and flags["noFinalImprint"] == true) and not (beeName ~= targetBee and flags["onlyFinalImprint"] == true)) then
+                    if shouldImprint and not imprintedEarly then
                         while (transposer.getStackInSlot(sideConfig.storage, storageSize) == nil) do
                             print("模板雄蜂用完了！请提供更多！")
                             os.sleep(5)

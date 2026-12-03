@@ -218,7 +218,9 @@ local function readBrewSample(database, entry, label, hash)
     if ok then return sample end
 end
 
-local function chooseBrew(conditions)
+local lastAppliedProfile
+
+local function chooseBrew(conditions, reuseClimate)
     local matches = {}
     for _, condition in ipairs(conditions) do
         local key, value, maximum = climateCondition(condition)
@@ -232,7 +234,7 @@ local function chooseBrew(conditions)
     if #matches == 0 then return end
     local candidates, invalid = {}, {}
     local database = component.isAvailable("database") and component.database
-    for _, profile in ipairs(profiles) do
+    local function matchingConditions(profile)
         local fits = true
         for _, match in ipairs(matches) do
             local property = profile[match[1]]
@@ -249,13 +251,21 @@ local function chooseBrew(conditions)
             if not found then fits = false; break end
         end
         if fits then
+            local covered = {}
+            for _, match in ipairs(matches) do
+                covered[#covered + 1] = match[3]
+            end
+            return table.concat(covered, "\n")
+        end
+    end
+    local reused = reuseClimate and lastAppliedProfile and matchingConditions(lastAppliedProfile)
+    if reused then return nil, reused, nil, lastAppliedProfile end
+    for _, profile in ipairs(profiles) do
+        local covered = matchingConditions(profile)
+        if covered then
             local brew = boundBrew(profile)
             if brew and (not database or readBrewSample(database, brew.slot, brew.label, brew.hash)) then
-                local covered = {}
-                for _, match in ipairs(matches) do
-                    covered[#covered + 1] = match[3]
-                end
-                return brew, table.concat(covered, "\n")
+                return brew, covered, nil, profile
             end
             if brew then
                 invalid[#invalid + 1] = profile.name .. "（数据库槽 " .. tostring(brew.slot) .. "）"
@@ -281,6 +291,7 @@ local borrowed = {}
 local placedFoundation
 
 function robotUtil.check()
+    lastAppliedProfile = nil
     print("正在回报状态。")
     return true, "inspect", true
 end
@@ -722,7 +733,7 @@ local function usesME()
     return bindings and bindings.useME or (not bindings and settings.useME)
 end
 
-local function configuredBrew(beeName, conditions)
+local function configuredBrew(beeName, conditions, reuseClimate)
     if not usesME() then
         for _, condition in ipairs(conditions) do
             if climateCondition(condition) then
@@ -732,7 +743,7 @@ local function configuredBrew(beeName, conditions)
         return
     end
     if bindings then
-        return chooseBrew(conditions)
+        return chooseBrew(conditions, reuseClimate)
     end
     local brew = (settings.brews or {})[beeName]
     if type(brew) == "table" then
@@ -792,12 +803,12 @@ function robotUtil.prepare(beeName, block, ...)
         return false, nil, false, "机器人尚未复位。"
     end
     local useME = usesME()
-    local brew, brewCondition, brewReason = configuredBrew(beeName, conditions)
+    local brew, brewCondition, brewReason, profile = configuredBrew(beeName, conditions, true)
     if brewReason and not brew then
         return false, nil, false, brewReason
     end
     if not brew and not block then
-        return true, nil, false
+        return true, brewCondition, false, nil, brewCondition and "climateReused"
     end
     if not invControl then
         return false, nil, false, "机器人缺少物品栏控制器升级。"
@@ -812,7 +823,9 @@ function robotUtil.prepare(beeName, block, ...)
     local blockSlot, brewSlot, reason, blockStatus
     local oreName = block and foundationOreName(beeName, block, conditions)
     local reuseFoundation = block and matchesFoundation(placedFoundation, block, oreName) and robot.detect()
-    if reuseFoundation and not brew then return true, nil, true end
+    if reuseFoundation and not brew then
+        return true, brewCondition, true, nil, brewCondition and "climateReused"
+    end
     if block and not reuseFoundation then
         blockSlot = selectBlock(block, oreName)
         if not blockSlot and useME then
@@ -851,8 +864,9 @@ function robotUtil.prepare(beeName, block, ...)
             return false, nil, false, "无法移除前方方块：" .. tostring(breakReason)
         end
     end
-    local handledCondition
+    local handledCondition = brewCondition
     if brewSlot then
+        lastAppliedProfile = nil
         local thrown
         thrown, reason = throwBrew(brewSlot)
         if toolSlotReady and not sameItem(invControl.getStackInInternalSlot(brewSlot), borrowed[brewSlot].item) then
@@ -862,6 +876,7 @@ function robotUtil.prepare(beeName, block, ...)
             return false, nil, false, reason
         end
         os.sleep(brew.settleSeconds or 2)
+        lastAppliedProfile = profile
         handledCondition = brewCondition or brew.condition
     end
     if blockSlot then
@@ -876,7 +891,7 @@ function robotUtil.prepare(beeName, block, ...)
             reduceBorrowed(blockSlot, 1)
         end
     end
-    return true, handledCondition, blockSlot ~= nil
+    return true, handledCondition, blockSlot ~= nil, nil, not brew and handledCondition and "climateReused" or nil
 end
 
 function robotUtil.place(block)
