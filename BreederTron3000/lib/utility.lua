@@ -238,7 +238,8 @@ function utility.resolveConflict(beeName, parentPairs, child)
 
     while(choice == nil or choice < 1 or choice > #parentPairs) do
         print("请选择正确的突变路线方案")
-        choice = tonumber(assert(io.read(), "输入已结束，停止选择突变路线。"))
+        local input = assert(io.read(), "输入已结束，停止选择突变路线。")
+        choice = tonumber(input)
         if choice and choice % 1 ~= 0 then
             choice = nil
         end

@@ -181,6 +181,13 @@ local function testBreeding()
     local other = {allele1 = {name = "x"}, allele2 = {name = "y"}}
     assert(util.processBee("target", {getBeeParents = function() return {other, pair} end}) == pair)
 
+    local routeInputs = {"text", "1.5", "3", "1"}
+    local oldIO = env.io
+    env.io = {read = function() return table.remove(routeInputs, 1) end}
+    assert(util.processBee("Certus", {getBeeParents = function() return {other, pair} end}, "Diamond") == other)
+    assert(#routeInputs == 0)
+    env.io = oldIO
+
     inventories.breeder[1] = bee("Queen", 1)
     inventories.breeder[1].individual = {displayName = "target"}
     local climateTransfers = {}
