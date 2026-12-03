@@ -65,7 +65,7 @@ wget -f https://gh-proxy.org/https://raw.githubusercontent.com/QwQe308/GTNH_BEE_
 
 `BreederTron3000 imprint`
 
-转换模式将仓库中找到的第一个公主蜂转换为目标品种。(可选)支持 convertCount 作为参数来指定要制作的公主蜂数量。要运行：
+转换模式将仓库中找到的公主蜂转换为目标品种，并使其显隐性基因符合选定的同种纯合雄蜂。优先使用繁殖力较高的纯合雄蜂，后续轮次使用相同基因的雄蜂。(可选)支持 convertCount 作为参数来指定要制作的公主蜂数量。要运行：
 `BreederTron3000 convert beeName [convertCount]`
 转换模式支持 `--swarm` 标志。如果使用，会将仓库中所有公主蜂转换成目标品种。
 

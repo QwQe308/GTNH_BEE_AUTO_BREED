@@ -292,7 +292,10 @@ local function testBreeding()
     local original = bee("Princess", 1)
     original.individual.displayName = "other"
     inventories.storage[1] = original
-    inventories.storage[2], inventories.storage[4] = bee("Drone", 1), bee("Drone", 2)
+    inventories.storage[4], inventories.storage[5] = bee("Drone", 1), bee("Drone", 1)
+    local lowFertilityDrone = bee("Drone", 1)
+    lowFertilityDrone.individual.active.fertility = 1
+    inventories.storage[2] = lowFertilityDrone
     local wrongSpecies = bee("Drone", 1)
     wrongSpecies.individual.active.species.uid = "other-target-uid"
     inventories.storage[3], inventories.storage[160] = wrongSpecies, bee("Drone", 1)
@@ -309,9 +312,10 @@ local function testBreeding()
         if inventories.breeder[1] and inventories.breeder[2] then
             generation = generation + 1
             inventories.breeder[1], inventories.breeder[2] = nil, nil
-            inventories.breeder[3] = generation == 1 and original or bee("Princess", 1)
+            inventories.breeder[3] = bee("Princess", 1)
             if generation == 1 then
-                inventories.breeder[3].individual.active = nil
+                -- The species is already pure, but the failed cross left fertility 1.
+                inventories.breeder[3].individual.active.fertility = 1
             end
         end
         return moved
@@ -319,7 +323,10 @@ local function testBreeding()
     sleepAction = function() error("an already finished conversion should not wait") end
     assert(util.convertPrincess("target", side, 2))
     assert(generation == 2 and inventories.storage[1].individual.displayName == "target")
-    assert(not inventories.storage[2] and not inventories.storage[4])
+    assert(not inventories.storage[4] and not inventories.storage[5])
+    assert(inventories.storage[2] == lowFertilityDrone)
+    assert(inventories.storage[1].individual.active.fertility == 2
+        and inventories.storage[1].individual.inactive.fertility == 2)
     assert(inventories.storage[3] == wrongSpecies and inventories.storage[160])
     assert(storageReads <= 165, "conversion should read the large inventory only once")
     transposer.getInventorySize, transposer.getStackInSlot, transposer.transferItem = oldSize, oldRead, oldTransfer

@@ -325,18 +325,31 @@ local function getConversionDroneSpecies(bee, beeName, targetSpecies)
     end
 end
 
-local function findConversionDrones(storage, size, beeName, targetSpecies)
+local function findConversionDrones(storage, size, beeName, targetSpecies, targetGenes)
+    if not targetGenes then
+        local best
+        for slot = 1, size - 1 do
+            local bee = storage[slot]
+            local species = getConversionDroneSpecies(bee, beeName, targetSpecies)
+            if species and utility.areGenesEqual(bee.individual)
+                and (not best or (bee.individual.active.fertility or 0) > (best.individual.active.fertility or 0)) then
+                best = bee
+                targetSpecies = species
+            end
+        end
+        if best then targetGenes = best.individual.active end
+    end
     local candidates, total = {}, 0
     for slot = 1, size - 1 do
         local bee = storage[slot]
         local species = getConversionDroneSpecies(bee, beeName, targetSpecies)
-        if species then
+        if species and targetGenes and utility.isGeneticallyEquivalent(bee, bee, targetGenes, false) then
             candidates[#candidates + 1] = slot
             targetSpecies = targetSpecies or species
             total = total + bee.size
         end
     end
-    return candidates, total, targetSpecies
+    return candidates, total, targetSpecies, targetGenes
 end
 
 function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclimatiserConfig)
@@ -361,14 +374,15 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
     end
 
     droneReq = droneReq or config.convertDroneReq
-    local candidates, total, targetSpecies = findConversionDrones(storage, storageSize, beeName)
+    local candidates, total, targetSpecies, targetGenes = findConversionDrones(storage, storageSize, beeName)
     storage = nil
     local candidateIndex = 1
     local function nextDroneSlot()
         while candidates[candidateIndex] do
             local slot = candidates[candidateIndex]
             local bee = transposer.getStackInSlot(sideConfig.storage, slot)
-            if getConversionDroneSpecies(bee, beeName, targetSpecies) then
+            if getConversionDroneSpecies(bee, beeName, targetSpecies)
+                and utility.isGeneticallyEquivalent(bee, bee, targetGenes, false) then
                 return slot
             end
             candidateIndex = candidateIndex + 1
@@ -376,7 +390,7 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
     end
     local function refreshDroneSlot()
         local size = transposer.getInventorySize(sideConfig.storage)
-        candidates = findConversionDrones(readStorage(sideConfig.storage, size), size, beeName, targetSpecies)
+        candidates = findConversionDrones(readStorage(sideConfig.storage, size), size, beeName, targetSpecies, targetGenes)
         candidateIndex = 1
         return nextDroneSlot()
     end
@@ -399,7 +413,7 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
 
     while true do
         waitForBeeCycle(sideConfig, breeder, acclimatiserConfig)
-        local converted, slot = utility.checkPrincess(sideConfig, beeName, targetSpecies.uid)
+        local converted, slot = utility.checkPrincess(sideConfig, beeName, targetSpecies.uid, targetGenes)
         if slot then
             for i = 3, 9 do
                 local item = transposer.getStackInSlot(sideConfig.breeder, i)
@@ -413,10 +427,10 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
                 print(beeName .. " 公主蜂已移至存储箱。")
                 return true
             end
-            print("被转换的公主蜂还不是纯合子，继续压印基因")
+            print("公主蜂尚未与目标雄蜂基因完全一致，继续转换。")
             droneSlot = nextDroneSlot() or refreshDroneSlot()
             if not droneSlot then
-                print("转换用的雄蜂已用完。请将同种的已扫描纯种雄蜂补入存储箱。公主蜂保留在输出箱。")
+                print("转换用雄蜂已用完。请补充与本轮目标雄蜂基因完全一致的已扫描纯合雄蜂。公主蜂保留在输出箱。")
                 repeat
                     os.sleep(5)
                     droneSlot = refreshDroneSlot()
@@ -2298,7 +2312,11 @@ function utility.getItemName(bee)
     return bee.individual.displayName, beeTypes[bee.name]
 end
 
-function utility.checkPrincess(sideConfig, beeName, speciesUid)
+function utility.checkPrincess(sideConfig, beeName, speciesUid, targetGenes)
+    local function matches(princess)
+        return utility.getBeePureness(beeName, princess, speciesUid) == 2
+            and (not targetGenes or utility.isGeneticallyEquivalent(princess, princess, targetGenes, false))
+    end
     for slot = 3, 9 do
         local item = transposer.getStackInSlot(sideConfig.breeder, slot)
         local species, kind = utility.getItemName(item)
@@ -2306,12 +2324,12 @@ function utility.checkPrincess(sideConfig, beeName, speciesUid)
             local individual = item.individual
             if (individual.active and individual.inactive) or (species and species ~= beeName) then
                 safeTransfer(sideConfig.breeder, sideConfig.output, 1, slot, "breeder", "output", 1)
-                return utility.getBeePureness(beeName, item, speciesUid) == 2, 1
+                return matches(item), 1
             end
             print("正在扫描公主蜂")
             safeTransfer(sideConfig.breeder, sideConfig.scanner, 1, slot, "breeder", "scanner")
             local princess = waitForScannedBee(sideConfig, 1)
-            return utility.getBeePureness(beeName, princess, speciesUid) == 2, 1
+            return matches(princess), 1
         end
     end
     return false
