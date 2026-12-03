@@ -206,6 +206,18 @@ local function climateCondition(condition)
     end
 end
 
+local function readBrewSample(database, entry, label, hash)
+    if type(entry) ~= "number" or entry < 1 or entry % 1 ~= 0 then return end
+    local ok, sample = pcall(function()
+        local item = database.get(entry)
+        if item and item.name == "witchery:brewbottle"
+            and ((hash and database.computeHash(entry) == hash) or (not hash and item.label == label)) then
+            return item
+        end
+    end)
+    if ok then return sample end
+end
+
 local function chooseBrew(conditions)
     local matches = {}
     for _, condition in ipairs(conditions) do
@@ -218,7 +230,8 @@ local function chooseBrew(conditions)
         end
     end
     if #matches == 0 then return end
-    local candidates = {}
+    local candidates, invalid = {}, {}
+    local database = component.isAvailable("database") and component.database
     for _, profile in ipairs(profiles) do
         local fits = true
         for _, match in ipairs(matches) do
@@ -237,17 +250,24 @@ local function chooseBrew(conditions)
         end
         if fits then
             local brew = boundBrew(profile)
-            if brew then
+            if brew and (not database or readBrewSample(database, brew.slot, brew.label, brew.hash)) then
                 local covered = {}
                 for _, match in ipairs(matches) do
                     covered[#covered + 1] = match[3]
                 end
                 return brew, table.concat(covered, "\n")
             end
-            candidates[#candidates + 1] = profile.aliases[1]
+            if brew then
+                invalid[#invalid + 1] = profile.name .. "（数据库槽 " .. tostring(brew.slot) .. "）"
+            else
+                candidates[#candidates + 1] = profile.aliases[1]
+            end
         end
     end
-    if #candidates > 0 then
+    if #invalid > 0 then
+        return nil, nil, "以下群系药水的数据库样本与绑定不符，请运行 robot --configure 检查："
+            .. table.concat(invalid, "、")
+    elseif #candidates > 0 then
         return nil, nil, "机器人尚未绑定可用群系药水（" .. table.concat(candidates, "、")
             .. "）。请运行 robot --configure 将样本录入数据库。"
     end
@@ -583,8 +603,8 @@ local function takeBrewFromME(entry, expectedLabel, deadline, expectedHash, forP
         return nil, reason
     end
     local database = component.database
-    local sample = database.get(entry)
-    if not sample or sample.label ~= expectedLabel or (expectedHash and database.computeHash(entry) ~= expectedHash) then
+    local sample = readBrewSample(database, entry, expectedLabel, expectedHash)
+    if not sample then
         return nil, "数据库槽中的物品与配置不符。"
     end
     if not forPlayer then
@@ -739,12 +759,8 @@ function robotUtil.inspect(beeName, block, ...)
             brewReason = not me and meReason or "群系药水取货需要数据库升级。"
             coverage = nil
         else
-            local ok, valid = pcall(function()
-                local sample = database.get(brew.slot)
-                return sample and sample.label == brew.label and (not brew.hash or database.computeHash(brew.slot) == brew.hash)
-            end)
-            if not ok or not valid then
-                brewReason = "群系药水数据库样本与绑定不符，请运行 robot --configure 重新录入。"
+            if not readBrewSample(database, brew.slot, brew.label, brew.hash) then
+                brewReason = "数据库槽 " .. tostring(brew.slot) .. " 的群系药水样本与绑定不符，请运行 robot --configure 检查。"
                 coverage = nil
             end
         end
@@ -776,7 +792,10 @@ function robotUtil.prepare(beeName, block, ...)
         return false, nil, false, "机器人尚未复位。"
     end
     local useME = usesME()
-    local brew, brewCondition = configuredBrew(beeName, conditions)
+    local brew, brewCondition, brewReason = configuredBrew(beeName, conditions)
+    if brewReason and not brew then
+        return false, nil, false, brewReason
+    end
     if not brew and not block then
         return true, nil, false
     end

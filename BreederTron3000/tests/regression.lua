@@ -1232,7 +1232,24 @@ local function testRobotPreparation()
     local _, coverage, _, reason = util.inspect("Rural", nil, "Occurs within a plains biome.")
     assert(coverage == "" and reason:find("savanna", 1, true))
     savedBindings.slots.savanna = savedSavanna
-    assert(util.prepare("unknown", nil, "Occurs within a River biome."))
+    savedBindings.slots.thicket = {slot = 1, label = brew.label, hash = "stale"}
+    local oldLabel = savedSavanna.label
+    savedSavanna.label = "Old display name"
+    local plains = "Occurs within a plains biome."
+    local _, selectedCoverage = util.inspect("Rural", nil, plains)
+    assert(selectedCoverage == plains, "an invalid Thicket slot must not hide a valid Savanna sample")
+    local requestBrew = me.requestItems
+    me.requestItems = function(address, entry, count)
+        assert(entry == savedSavanna.slot)
+        return requestBrew(address, entry, count)
+    end
+    ok, condition = util.prepare("Rural", nil, plains)
+    assert(ok and condition == plains)
+    me.requestItems = requestBrew
+    savedSavanna.label = oldLabel
+    savedBindings.slots.thicket = nil
+    operations = {}
+    assert(not util.prepare("unknown", nil, "Occurs within a River biome."))
     assert(#operations == 0)
     ok, condition = util.prepare("unknown", nil, "Occurs within a Plains biome.", "Requires temperature between Hot and Hellish.")
     assert(ok and condition == "Occurs within a Plains biome.\nRequires temperature between Hot and Hellish.")
@@ -1247,7 +1264,7 @@ local function testRobotPreparation()
     assert(ok and condition == "Occurs within a Nether biome.\nRequires Hellish temperature.\nRequires Arid humidity.\nRequired Biome Undergarden")
     assert(table.concat(operations, ",") == "forward,throw,back")
     operations = {}
-    assert(util.prepare("unknown", nil, "Requires Hellish temperature.", "Requires Damp humidity."))
+    assert(not util.prepare("unknown", nil, "Requires Hellish temperature.", "Requires Damp humidity."))
     assert(#operations == 0)
 
     local requestsBeforeBrew = me.requestItems
