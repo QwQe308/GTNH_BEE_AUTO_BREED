@@ -326,23 +326,17 @@ local function getConversionDroneSpecies(bee, beeName, targetSpecies)
 end
 
 local function findConversionDrones(storage, size, beeName, targetSpecies, targetGenes)
-    if not targetGenes then
-        local best
-        for slot = 1, size - 1 do
-            local bee = storage[slot]
-            local species = getConversionDroneSpecies(bee, beeName, targetSpecies)
-            if species and utility.areGenesEqual(bee.individual)
-                and (not best or (bee.individual.active.fertility or 0) > (best.individual.active.fertility or 0)) then
-                best = bee
-                targetSpecies = species
-            end
-        end
-        if best then targetGenes = best.individual.active end
-    end
+    local selectTarget = not targetGenes
     local candidates, total = {}, 0
     for slot = 1, size - 1 do
         local bee = storage[slot]
         local species = getConversionDroneSpecies(bee, beeName, targetSpecies)
+        if species and selectTarget and (not targetGenes
+            or (bee.individual.active.fertility or 0) > (targetGenes.fertility or 0))
+            and utility.areGenesEqual(bee.individual) then
+            targetSpecies, targetGenes = species, bee.individual.active
+            candidates, total = {}, 0
+        end
         if species and targetGenes and utility.isGeneticallyEquivalent(bee, bee, targetGenes, false) then
             candidates[#candidates + 1] = slot
             targetSpecies = targetSpecies or species

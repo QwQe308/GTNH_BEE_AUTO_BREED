@@ -299,6 +299,14 @@ local function testBreeding()
     local wrongSpecies = bee("Drone", 1)
     wrongSpecies.individual.active.species.uid = "other-target-uid"
     inventories.storage[3], inventories.storage[160] = wrongSpecies, bee("Drone", 1)
+    local findConversionDrones = upvalue(util.convertPrincess, "findConversionDrones")
+    local lookups = 0
+    local snapshot = setmetatable({}, {__index = function(_, slot)
+        lookups = lookups + 1
+        return inventories.storage[slot]
+    end})
+    local candidates, count = findConversionDrones(snapshot, 160, "target")
+    assert(lookups == 159 and count == 2 and table.concat(candidates, ",") == "4,5")
     local oldSize, oldRead, oldTransfer = transposer.getInventorySize, transposer.getStackInSlot, transposer.transferItem
     local storageReads = 0
     transposer.getInventorySize = function(sideName) return sideName == side.storage and 160 or oldSize(sideName) end
