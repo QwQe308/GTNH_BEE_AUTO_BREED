@@ -1045,16 +1045,21 @@ local function testRobotPreparation()
             return true
         end,
     }
+    local savedBindings
     local modules = {
         component = component, robot = robot,
-        filesystem = {exists = function(path) return path == "/home/robotConfig.lua" end},
+        filesystem = {exists = function(path)
+            return path == "/home/robotConfig.lua" or (path == "/home/robotBiomes.lua" and savedBindings ~= nil)
+        end},
         computer = {uptime = function() return now end},
     }
     local settings = {useME = true,
         brews = {target = {slot = 2, label = brew.label, condition = "Requires a biome"}}}
     local env = setmetatable({
         require = function(name) return assert(modules[name]) end,
-        loadfile = function() return function() return settings end end,
+        loadfile = function(path)
+            return function() return path == "/home/robotBiomes.lua" and savedBindings or settings end
+        end,
         os = {sleep = function(seconds) now = now + seconds end},
         print = function() end,
     }, {__index = _G})
@@ -1202,6 +1207,7 @@ local function testRobotPreparation()
     modules.serialization = {serialize = function(value)
         assert(value.useME and value.slots.savanna.slot == 4 and value.slots.savanna.hash == "4")
         assert(value.slots.jungleHills.slot == 3 and value.slots.undergarden.slot == 5)
+        savedBindings = value
         return "{}"
     end}
     env.io = {read = function() return table.remove(answers, 1) end,
@@ -1216,6 +1222,16 @@ local function testRobotPreparation()
     local storeSample = upvalue(util.configure, "storeBrewSample")
     assert(not storeSample(database), "a full database must preserve all saved items")
     cargo[1] = nil
+    for _, biome in ipairs({"plains", "nether"}) do
+        local requirement = "Occurs within a " .. biome .. " biome."
+        local ready, coverage = util.inspect("unknown", nil, requirement)
+        assert(ready and coverage == requirement)
+    end
+    local savedSavanna = savedBindings.slots.savanna
+    savedBindings.slots.savanna = nil
+    local _, coverage, _, reason = util.inspect("Rural", nil, "Occurs within a plains biome.")
+    assert(coverage == "" and reason:find("savanna", 1, true))
+    savedBindings.slots.savanna = savedSavanna
     assert(util.prepare("unknown", nil, "Occurs within a River biome."))
     assert(#operations == 0)
     ok, condition = util.prepare("unknown", nil, "Occurs within a Plains biome.", "Requires temperature between Hot and Hellish.")

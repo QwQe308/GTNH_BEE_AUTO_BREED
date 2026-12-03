@@ -46,9 +46,10 @@ local profiles = {
 }
 local bindingsPath = "/home/robotBiomes.lua"
 local bindings
-if filesystem.exists(bindingsPath) then
-    bindings = assert(loadfile(bindingsPath))()
+local function reloadBindings()
+    bindings = filesystem.exists(bindingsPath) and assert(loadfile(bindingsPath))() or nil
 end
+reloadBindings()
 
 local function boundBrew(profile)
     if not bindings or not bindings.slots then
@@ -210,38 +211,47 @@ local function chooseBrew(conditions)
     for _, condition in ipairs(conditions) do
         local key, value, maximum = climateCondition(condition)
         if key then
-            if not value or (type(value) == "number" and not maximum) then return end
+            if not value or (type(value) == "number" and not maximum) then
+                return nil, nil, "无法识别群系条件：" .. condition
+            end
             matches[#matches + 1] = {key, value, condition, maximum}
         end
     end
     if #matches == 0 then return end
+    local candidates = {}
     for _, profile in ipairs(profiles) do
-        local brew = boundBrew(profile)
-        if brew then
-            local fits = true
-            for _, match in ipairs(matches) do
-                local property = profile[match[1]]
-                local found = property == match[2]
-                if match[4] then
-                    local scale = match[1] == "temperature" and temperatures or humidities
-                    local level = scale[property]
-                    found = level and level >= match[2] and level <= match[4]
-                elseif type(property) == "table" then
-                    for _, value in ipairs(property) do
-                        if value == match[2] then found = true end
-                    end
+        local fits = true
+        for _, match in ipairs(matches) do
+            local property = profile[match[1]]
+            local found = property == match[2]
+            if match[4] then
+                local scale = match[1] == "temperature" and temperatures or humidities
+                local level = scale[property]
+                found = level and level >= match[2] and level <= match[4]
+            elseif type(property) == "table" then
+                for _, value in ipairs(property) do
+                    if value == match[2] then found = true end
                 end
-                if not found then fits = false; break end
             end
-            if fits then
+            if not found then fits = false; break end
+        end
+        if fits then
+            local brew = boundBrew(profile)
+            if brew then
                 local covered = {}
                 for _, match in ipairs(matches) do
                     covered[#covered + 1] = match[3]
                 end
                 return brew, table.concat(covered, "\n")
             end
+            candidates[#candidates + 1] = profile.aliases[1]
         end
     end
+    if #candidates > 0 then
+        return nil, nil, "机器人尚未绑定可用群系药水（" .. table.concat(candidates, "、")
+            .. "）。请运行 robot --configure 将样本录入数据库。"
+    end
+    return nil, nil, "现有群系药水无法同时满足本路线的群系条件。"
 end
 
 local atHome = true
@@ -610,6 +620,7 @@ local function takeBrewFromME(entry, expectedLabel, deadline, expectedHash, forP
 end
 
 function robotUtil.brewOptions(temperature, humidity)
+    reloadBindings()
     if not invControl or not component.isAvailable("database") then
         return false, "", 0, "取用药水需要物品栏控制器及数据库升级。"
     end
@@ -629,6 +640,7 @@ function robotUtil.brewOptions(temperature, humidity)
 end
 
 function robotUtil.brew(key)
+    reloadBindings()
     for _, profile in ipairs(profiles) do
         if profile.key == key then
             local binding = boundBrew(profile)
@@ -691,7 +703,14 @@ local function usesME()
 end
 
 local function configuredBrew(beeName, conditions)
-    if not usesME() then return end
+    if not usesME() then
+        for _, condition in ipairs(conditions) do
+            if climateCondition(condition) then
+                return nil, nil, "机器人尚未启用 AE 群系药水取货，请运行 robot --configure。"
+            end
+        end
+        return
+    end
     if bindings then
         return chooseBrew(conditions)
     end
@@ -699,9 +718,11 @@ local function configuredBrew(beeName, conditions)
     if type(brew) == "table" then
         return brew, brew.condition
     end
+    return chooseBrew(conditions)
 end
 
 function robotUtil.inspect(beeName, block, ...)
+    reloadBindings()
     local conditions = {...}
     if not toolSlotReady then
         return true, "", "manual", "请把挖掘工具放回机器人使用栏后重启机器人程序。"
@@ -709,32 +730,44 @@ function robotUtil.inspect(beeName, block, ...)
     if not atHome or not invControl then
         return true, "", "manual", "请检查机器人是否已复位并装有物品栏控制器。"
     end
-    local me = usesME() and getME()
-    local brew, coverage = configuredBrew(beeName, conditions)
-    if brew and me and component.isAvailable("database") then
-        local database = component.database
-        local ok, sample = pcall(database.get, brew.slot)
-        if not ok or not sample or sample.label ~= brew.label or (brew.hash and database.computeHash(brew.slot) ~= brew.hash) then
+    local me, meReason
+    if usesME() then me, meReason = getME() end
+    local brew, coverage, brewReason = configuredBrew(beeName, conditions)
+    if brew then
+        local database = component.isAvailable("database") and component.database
+        if not me or not database then
+            brewReason = not me and meReason or "群系药水取货需要数据库升级。"
             coverage = nil
+        else
+            local ok, valid = pcall(function()
+                local sample = database.get(brew.slot)
+                return sample and sample.label == brew.label and (not brew.hash or database.computeHash(brew.slot) == brew.hash)
+            end)
+            if not ok or not valid then
+                brewReason = "群系药水数据库样本与绑定不符，请运行 robot --configure 重新录入。"
+                coverage = nil
+            end
         end
-    else
-        coverage = nil
     end
     if not block then
-        return true, coverage or "", "ready"
+        return true, coverage or "", "ready", brewReason
     end
     local oreName = foundationOreName(beeName, block, conditions)
     if selectBlock(block, oreName) or (matchesFoundation(placedFoundation, block, oreName) and robot.detect()) then
-        return true, coverage or "", "ready"
+        return true, coverage or "", "ready", brewReason
     end
     if not me then
-        return true, coverage or "", "manual", "请准备基底并放入机器人背包：" .. block
+        local reason = "请准备基底并放入机器人背包：" .. block
+        if brewReason then reason = brewReason .. "\n" .. reason end
+        return true, coverage or "", "manual", reason
     end
     local _, status, reason = findMEBlocks(me, block, oreName)
-    return true, coverage or "", status, reason
+    if brewReason and reason then reason = brewReason .. "\n" .. reason end
+    return true, coverage or "", status, reason or brewReason
 end
 
 function robotUtil.prepare(beeName, block, ...)
+    reloadBindings()
     local conditions = {...}
     if not toolSlotReady then
         return false, nil, false, "挖掘工具尚未恢复，请检查使用栏并重启机器人程序。"
