@@ -45,16 +45,29 @@ local function waitForScannedBee(sideConfig, slot)
     end
 end
 
-local function waitForMachineOutput(sideConfig, slot, machine)
+local function waitForMachineOutput(sideConfig, slot, machine, expectedName, count)
     local deadline = computer.uptime() + config.offspringScanTimeout
     local warned = false
     while true do
         local item = transposer.getStackInSlot(sideConfig.output, slot)
-        if item then
+        if item and (not expectedName or (item.name == expectedName and item.size >= count)
+            or (count == 1 and item.name == "gendustry:Waste")) then
             return item
         end
         if not warned and computer.uptime() >= deadline then
             print(string.format("%s长时间没有返回产物，请检查耗材、供电和输送。程序将继续等待输出箱第 %d 槽。", machine, slot))
+            warned = true
+        end
+        os.sleep(recoveryPollInterval)
+    end
+end
+
+local function waitForImprinterSlot(sideConfig)
+    local slot = config.slot.output.imprinted
+    local warned = false
+    while transposer.getStackInSlot(sideConfig.output, slot) do
+        if not warned then
+            print("工业压印机输出槽仍有上一批产物，请取出输出箱第 " .. slot .. " 槽的物品。")
             warned = true
         end
         os.sleep(recoveryPollInterval)
@@ -1644,11 +1657,15 @@ function utility.breedByMutatron(beeName, breedData, sideConfig, breeder, acclim
             return false, "retry"
         end
 
-        -- get a pure drone, imprint it
-        safeTransfer(sideConfig.output, sideConfig.scanner, 64, bestDroneSlot, "output", "imprinter", config.slot.scanner.Imprinter)
+        local droneCount = offspring[bestDroneSlot].size
+        waitForImprinterSlot(sideConfig)
+        safeTransfer(sideConfig.output, sideConfig.scanner, droneCount, bestDroneSlot, "output", "imprinter", config.slot.scanner.Imprinter)
         bestDroneSlot = config.slot.output.imprinted
-        -- we always output imprinted drones to this slot to prevent some stacking issues
-        waitForMachineOutput(sideConfig, bestDroneSlot, "工业压印机")
+        -- The machine may return drones individually after processing a stack.
+        local drone = waitForMachineOutput(sideConfig, bestDroneSlot, "工业压印机", "Forestry:beeDroneGE", droneCount)
+        local princess = transposer.getStackInSlot(sideConfig.output, princessSlot)
+        local princessPureness = utility.getBeePureness(beeName, princess)
+        bestDronePureness = utility.getBeePureness(beeName, drone)
 
         if (princessPureness + bestDronePureness) == 4 then
             print("目标蜜蜂的种群信息为纯合子")
@@ -1661,7 +1678,11 @@ function utility.breedByMutatron(beeName, breedData, sideConfig, breeder, acclim
                 dumpOutput(sideConfig, scanCount, bestDroneSlot)
             end
         else
-            assert(false, "诱变结果异常，未找到预期的纯种蜜蜂。")
+            local princessName = utility.getItemName(princess)
+            local droneName = utility.getItemName(drone)
+            print(string.format("压印结果未组成 %s 纯种配对。公主蜂：%s（%d/2），雄蜂：%s（%d/2）。本轮蜜蜂保留在输出箱。",
+                beeName, princessName or "未知", princessPureness, droneName or "未知", bestDronePureness))
+            return false
         end
         ::continueMutatron::
     end
@@ -2686,8 +2707,10 @@ function utility.forceImprintIfNeeded(containerSide, containerSlot, sideConfig, 
     print(force and "正在强制压印诱变产出的公主蜂……" or "检测到需强制压印的基因，正在压印……")
 
     print("正在将蜜蜂送往压印机。")
+    local expectedName = bee.name
+    waitForImprinterSlot(sideConfig)
     safeTransfer(sideConfig.scanner, sideConfig.scanner, 64, config.slot.scanner.cache, "cache", "imprinter", config.slot.scanner.Imprinter)
-    bee = waitForMachineOutput(sideConfig, config.slot.output.imprinted, "工业压印机")
+    bee = waitForMachineOutput(sideConfig, config.slot.output.imprinted, "工业压印机", expectedName, 1)
     if bee.name == "gendustry:Waste" then
         print("蜜蜂在压印时死亡。")
         -- move waste to garbage

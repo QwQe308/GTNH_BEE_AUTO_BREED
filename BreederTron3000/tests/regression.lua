@@ -887,6 +887,7 @@ local function testBreeding()
     cfg.slot.scanner.Mutatron, cfg.slot.scanner.Imprinter, cfg.slot.scanner.cache = 13, 14, 15
     cfg.slot.output = {imprinted = 16}
     local mutations, imprintedBees = 0, {}
+    local delayedOutput = false
     transposer.transferItem = function(from, to, amount, slot, dest)
         local item = inventories[from][slot]
         if to == "scanner" and dest == 13 then
@@ -898,14 +899,24 @@ local function testBreeding()
             return 1
         end
         if from == "scanner" and to == "scanner" and dest == 14 then
+            assert(not inventories.output[16], "imprinter must wait for the previous result to be removed")
             imprintedBees[#imprintedBees + 1] = item.name
             inventories.scanner[slot] = nil
-            inventories.output[16] = {name = "gendustry:Waste", size = 1}
+            inventories.output[16] = delayedOutput and bee("Princess", 1) or {name = "gendustry:Waste", size = 1}
             return 1
         end
         local moved = originalTransferForMutation(from, to, amount, slot, dest)
+        if delayedOutput and from == "output" and to == "scanner" and dest == 15
+            and item and item.name == "Forestry:beePrincessGE" then
+            inventories.output[16] = bee("Drone", 9)
+        end
+        if delayedOutput and from == "output" and to == "scanner" and dest == 14 then
+            assert(amount == 2)
+            inventories.scanner[14] = nil
+            inventories.output[16] = bee("Drone", 1)
+        end
         if to == "breeder" and item and item.name == "Forestry:beeQueenGE" then
-            inventories.breeder = {[3] = bee("Princess", 1), [4] = bee("Drone", 1)}
+            inventories.breeder = {[3] = bee("Princess", 1), [4] = bee("Drone", 1, delayedOutput and 2 or 1)}
         end
         return moved
     end
@@ -917,6 +928,29 @@ local function testBreeding()
         assert(not bred and retry == "retry" and not next(inventories.output))
     end
     assert(mutations == 2 and table.concat(imprintedBees, ",") == "Forestry:beePrincessGE,Forestry:beePrincessGE")
+    delayedOutput = true
+    inventories.storage = {bee("Princess", 1), bee("Drone", 1)}
+    inventories.breeder, inventories.output, inventories.scanner = {}, {}, {}
+    local waits = 0
+    sleepAction = function()
+        waits = waits + 1
+        local item = assert(inventories.output[16])
+        if waits == 1 then
+            assert(item.individual.active.trait == 9)
+            inventories.output[16] = nil
+        else
+            assert(waits == 2 and item.size == 1)
+            item.size = 2
+        end
+    end
+    local ensure = util.ensureGeneticEquivalence
+    util.ensureGeneticEquivalence = function(princessSlot, droneSlot)
+        assert(waits == 2 and inventories.output[princessSlot].name == "Forestry:beePrincessGE")
+        assert(inventories.output[droneSlot].size == 2)
+        return true
+    end
+    assert(util.breedByMutatron("target", {}, side, {}, nil, true) and waits == 2)
+    util.ensureGeneticEquivalence = ensure
     util.findPair, transposer.transferItem = originalPair, originalTransferForMutation
 end
 
