@@ -471,7 +471,7 @@ function utility.convertPrincess(beeName, sideConfig, droneReq, breeder, acclima
     end
 end
 
-waitForBeeCycle = function(sideConfig, breeder, acclimatiserConfig, verifiedMaxTolerance, excludedDroneSpecies, archiveStorage)
+waitForBeeCycle = function(sideConfig, breeder, acclimatiserConfig, verifiedMaxTolerance, excludedDroneSpecies, archiveStorage, imprintBlockedQueen)
     local checkTolerance = not verifiedMaxTolerance and breeder and acclimatiserConfig and acclimatiserConfig.useAcclimatiser
     local adjusted
     local warned = false
@@ -485,7 +485,10 @@ waitForBeeCycle = function(sideConfig, breeder, acclimatiserConfig, verifiedMaxT
         end
         warned = blocked
         if checkTolerance and not hadProducts and IsBeeCycleStarted(sideConfig) then
-            adjusted = utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, excludedDroneSpecies, archiveStorage)
+            local reason
+            adjusted, reason = utility.adjustToleranceIfNeeded(
+                breeder, sideConfig, acclimatiserConfig, excludedDroneSpecies, archiveStorage, imprintBlockedQueen)
+            if reason then return adjusted, reason end
             checkTolerance = false
         else
             os.sleep(blocked and recoveryPollInterval or inventoryPollInterval)
@@ -1593,9 +1596,13 @@ function utility.breedByMutatron(beeName, breedData, sideConfig, breeder, acclim
     local bestDronePureness = -1
     local bestDroneSlot = nil
     local scanCount = 0
+    local firstQueen = true
 
     while(not isPure) or (not isGeneticallyPerfect) do
-        waitForBeeCycle(sideConfig, breeder, acclimatiserConfig)
+        local _, reason = waitForBeeCycle(sideConfig, breeder, acclimatiserConfig, nil, nil, nil,
+            firstQueen and forceImprintPrincess)
+        if reason then return false, reason end
+        firstQueen = false
         print("扫描蜜蜂中")
         local offspring = getScannedOffspring(sideConfig)
         scanCount = 0
@@ -2601,14 +2608,18 @@ adjustStagedPrincess = function(sideConfig, acclimatiserConfig, missingTolerance
     print("已取回公主蜂并送入蜂箱配对。")
 end
 
-local function adjustQueenOnce(sideConfig, acclimatiserConfig, recovery)
-    local pendingSlot = config.slot.scanner.ToBeAcc
+local function recoverBlockedQueen(sideConfig, recovery)
     component.redstone.setOutput(sideConfig.apiaryBreaker, 15)
     os.sleep(config.blockBreakerRedstoneInterval)
     component.redstone.setOutput(sideConfig.apiaryBreaker, 0)
-    print("蜂后无法繁育，已触发拆除装置，正在取回蜂后检查温湿度耐受性……")
+    print("蜂后无法繁育，已触发拆除装置，正在取回蜂后……")
     os.sleep(config.blockBreakerRedstoneInterval)
-    local queenSlot = waitForToleranceOutput(sideConfig, recovery)
+    return waitForToleranceOutput(sideConfig, recovery)
+end
+
+local function adjustQueenOnce(sideConfig, acclimatiserConfig, recovery)
+    local pendingSlot = config.slot.scanner.ToBeAcc
+    local queenSlot = recoverBlockedQueen(sideConfig, recovery)
     safeTransfer(sideConfig.output, sideConfig.scanner, 1, queenSlot, "output", "ToBeAcc", pendingSlot)
 
     -- The hive reports whether it can breed, without distinguishing which climate trait blocks it.
@@ -2631,7 +2642,7 @@ local function adjustQueenOnce(sideConfig, acclimatiserConfig, recovery)
     print("调整后的蜂后已移至蜂箱。")
 end
 
-function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, excludedDroneSpecies, archiveStorage)
+function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig, excludedDroneSpecies, archiveStorage, imprintBlockedQueen)
     if not IsBeeCycleStarted(sideConfig) or breeder.canBreed() then
         return
     end
@@ -2663,6 +2674,16 @@ function utility.adjustToleranceIfNeeded(breeder, sideConfig, acclimatiserConfig
                 if attempts < limit then
                     attempts = attempts + 1
                     adjustQueenOnce(sideConfig, acclimatiserConfig, recovery)
+                elseif imprintBlockedQueen then
+                    imprintBlockedQueen = false
+                    local queenSlot = recoverBlockedQueen(sideConfig, recovery)
+                    print("蜂后达到耐受性调整上限，正在尝试工业压印。")
+                    if utility.forceImprintIfNeeded(sideConfig.output, queenSlot, sideConfig, true) then
+                        print("蜂后在压印时死亡，可以重新诱变。")
+                        return false, "retry"
+                    end
+                    safeTransfer(sideConfig.output, sideConfig.breeder, 1, queenSlot, "output", "breeder", 1)
+                    print("压印后的蜂后已移回蜂箱。")
                 else
                     print("蜂后经过 " .. attempts .. " 轮耐受性调整后仍无法繁育。")
                     print("正在等待人工处理。请检查温湿度、所需花卉等繁育条件，并将蜂后留在蜂箱内。恢复繁育后将自动继续。")

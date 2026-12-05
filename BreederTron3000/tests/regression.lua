@@ -258,6 +258,35 @@ local function testBreeding()
     assert(climateChecks == 2 and pulses == 4)
     assert(#climateTransfers == 8)
     assert(not table.concat(log, "\n"):find("仍无法繁育", 1, true))
+    local originalForceImprint = util.forceImprintIfNeeded
+    local waitForCycle = upvalue(util.populateBee, "waitForBeeCycle")
+    for _, dies in ipairs({false, true}) do
+        local queen = bee("Queen", 1)
+        queen.individual = {displayName = "target"}
+        inventories.breeder = {[1] = queen}
+        local imprints, oldPulses = 0, pulses
+        util.forceImprintIfNeeded = function(output, slot, layout, force)
+            assert(output == side.output and layout == side and force)
+            assert(inventories.output[slot] == queen and pulses == oldPulses + 4)
+            imprints = imprints + 1
+            if dies then inventories.output[slot] = nil end
+            return dies
+        end
+        sleepAction = function()
+            if imprints > 0 and inventories.breeder[1] == queen then
+                inventories.breeder = {[9] = finishedPrincess}
+            end
+        end
+        local adjusted, reason = waitForCycle(side, {canBreed = function() return false end}, adjustmentSettings,
+            nil, nil, nil, true)
+        assert(imprints == 1 and not next(inventories.output))
+        if dies then
+            assert(not adjusted and reason == "retry" and not next(inventories.breeder))
+        else
+            assert(adjusted and not reason and inventories.breeder[9] == finishedPrincess)
+        end
+    end
+    util.forceImprintIfNeeded = originalForceImprint
     pulses = 1
     env.print = previousPrint
     transposer.transferItem = originalClimateTransfer

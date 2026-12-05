@@ -203,7 +203,7 @@ Undergarden 可在生态之书的阴森（`SPOOKY`）分类查找，可同时满
 BreederTron3000 breed 能量 --mutatron
 ```
 
-`breed <蜂种> -mutatron -forceImprint` 会把诱变蜂后产出的第一只公主蜂也直接送入工业压印机。`breed <蜂种> -mf` 同时启用诱变机和这一选项。公主蜂压印死亡时，脚本会清理本轮输出，并在亲本充足时按原有上限重新诱变。
+`breed <蜂种> -mutatron -forceImprint` 会把诱变蜂后产出的第一只公主蜂也直接送入工业压印机。`breed <蜂种> -mf` 同时启用诱变机和这一选项。若诱变机产出的蜂后达到适应性调整上限仍无法繁育，脚本会尝试工业压印一次，存活则送回蜂箱。蜂后或公主蜂压印死亡时，脚本会清理本轮输出，并在亲本充足时按原有上限重新诱变。
 即可使用诱变机从已有雄蜂开始逐级诱变出能量蜂。
 
 使用小蜂箱并在 `/home/acclimatiserConfig.lua` 中启用 `useAcclimatiser` 后，`BreederTron3000 imprint [蜂种]` 会在补充雄蜂、转换公主蜂和压印育种期间读取蜂箱当前的可繁育状态。适应性调整器配置只需要开关和超时秒数，已有配置中的 `temperature` 和 `humidity` 字段会被忽略。压印模式无需添加 `--mutatron`。
