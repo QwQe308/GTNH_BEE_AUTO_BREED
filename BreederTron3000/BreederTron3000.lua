@@ -2,12 +2,18 @@ local shell = require("shell")
 local arguments = table.pack(...)
 for i = 1, arguments.n do
     if arguments[i] == "--" then break end
-    if arguments[i] == "-deep" then arguments[i] = "--deep" end
+    if arguments[i] == "-deep" or arguments[i] == "-forceImprint" or arguments[i] == "-mutatron"
+        or arguments[i] == "-mf" then
+        arguments[i] = "-" .. arguments[i]
+    end
 end
 local args,flags = shell.parse(table.unpack(arguments, 1, arguments.n))
 local deepClean = flags.deep == true
 
 local programMode = args[1] and args[1]:lower()
+if programMode == "breed" and flags.mf then
+    flags.mutatron, flags.forceImprint = true, true
+end
 local targetBee = args[2]
 local convertCount = args[3]
 local function printUsage()
@@ -20,6 +26,7 @@ local function printUsage()
     print("--noFinalImprint || 如果在育种模式下使用，最终的蜜蜂不会进行基因压印（以防你想要这只蜜蜂的基因）")
     print("--swarm || 如果在（公主蜂）转换模式下使用，转换将对每个公主蜜蜂进行")
     print("--mutatron || 如果在育种模式下使用，繁殖将使用变异器和基因压印器。（设置复杂，请参考教程）")
+    print("-forceImprint：与 --mutatron 一起使用时，强制用工业压印机处理诱变后的公主蜂。-mf 同时启用两者。")
 end
 if programMode == nil then
     print("未提供程序模式！终止程序！")
@@ -278,7 +285,8 @@ if programMode == "breed" then
                         end
 
                         if flags["mutatron"] then
-                            success, reason = util.breedByMutatron(beeName, breedData, sideConfig, breeder, acclimatiserConfig)
+                            success, reason = util.breedByMutatron(beeName, breedData, sideConfig, breeder, acclimatiserConfig,
+                                flags.forceImprint == true)
                         else
                             success, reason = util.breed(beeName, breedData, sideConfig, robotAddress, breeder, acclimatiserConfig)
                         end

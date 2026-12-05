@@ -1532,8 +1532,9 @@ end
 ---@param sideConfig table config object.
 ---@param breeder table breeder object.
 ---@param acclimatiserConfig table acclimatiserConfig object.
+---@param forceImprintPrincess boolean? Whether to imprint the first princess after mutation.
 ---@return boolean success, string? reason
-function utility.breedByMutatron(beeName, breedData, sideConfig, breeder, acclimatiserConfig)
+function utility.breedByMutatron(beeName, breedData, sideConfig, breeder, acclimatiserConfig, forceImprintPrincess)
     assert(breeder ~= nil, "未检测到蜂箱组件。")
     print("正在使用诱变机培育 " .. beeName .. " 蜂。")
     if utility.isBeeSpeciesBlacklistedInMutatron(beeName) then
@@ -1632,8 +1633,9 @@ function utility.breedByMutatron(beeName, breedData, sideConfig, breeder, acclim
         assert(bestDroneSlot ~= nil, "诱变结果异常，未找到预期的纯种蜜蜂。")
         assert(princessSlot ~= nil, "诱变结果异常，未找到预期的纯种蜜蜂。")
 
-        -- princess may still have dangerous genes, check it
-        killed = utility.forceImprintIfNeeded(sideConfig.output, princessSlot, sideConfig)
+        -- Later generations still use the configured forced-gene checks.
+        killed = utility.forceImprintIfNeeded(sideConfig.output, princessSlot, sideConfig, forceImprintPrincess)
+        forceImprintPrincess = false
         if killed then
             print("公主蜂在压印时死亡，可以重试。")
             for i=1,scanCount do
@@ -2657,8 +2659,9 @@ end
 ---@param containerSide integer container side
 ---@param containerSlot integer slot number
 ---@param sideConfig table sideConfig object
+---@param force boolean? Whether to imprint regardless of genes.
 ---@return boolean killed true if the bee killed by imprinter
-function utility.forceImprintIfNeeded(containerSide, containerSlot, sideConfig)
+function utility.forceImprintIfNeeded(containerSide, containerSlot, sideConfig, force)
     safeTransfer(containerSide, sideConfig.scanner, 64, containerSlot, "output", "cache", config.slot.scanner.cache)
     while (transposer.getStackInSlot(sideConfig.scanner, config.slot.scanner.cache) == nil) do
         os.sleep(1)
@@ -2673,14 +2676,14 @@ function utility.forceImprintIfNeeded(containerSide, containerSlot, sideConfig)
     end
     bee = transposer.getStackInSlot(sideConfig.scanner, config.slot.scanner.cache)
 
-    local shouldImprint = utility.hasForcedImprintGenes(bee)
+    local shouldImprint = force or utility.hasForcedImprintGenes(bee)
     -- no need to imprint
     if not shouldImprint then
         safeTransfer(sideConfig.scanner, containerSide, 1, config.slot.scanner.cache, "scanner", "output", containerSlot)
         return false
     end
 
-    print("检测到需强制压印的基因，正在压印……")
+    print(force and "正在强制压印诱变产出的公主蜂……" or "检测到需强制压印的基因，正在压印……")
 
     print("正在将蜜蜂送往压印机。")
     safeTransfer(sideConfig.scanner, sideConfig.scanner, 64, config.slot.scanner.cache, "cache", "imprinter", config.slot.scanner.Imprinter)

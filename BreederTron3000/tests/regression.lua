@@ -879,6 +879,45 @@ local function testBreeding()
     assert(next(inventories.output) == 3 and inventories.output[3] == comb and not next(inventories.output, 3))
     util.adjustToleranceIfNeeded = originalAdjust
     util.convertPrincess, util.populateBee = originalConvert, originalPopulate
+
+    -- A failed forced princess imprint must leave the machine output ready for a retry.
+    local originalPair, originalTransferForMutation = util.findPair, transposer.transferItem
+    util.findPair = function() return 1, 2 end
+    cfg.forceImprintGenes = {}
+    cfg.slot.scanner.Mutatron, cfg.slot.scanner.Imprinter, cfg.slot.scanner.cache = 13, 14, 15
+    cfg.slot.output = {imprinted = 16}
+    local mutations, imprintedBees = 0, {}
+    transposer.transferItem = function(from, to, amount, slot, dest)
+        local item = inventories[from][slot]
+        if to == "scanner" and dest == 13 then
+            inventories[from][slot] = nil
+            if slot == 2 then
+                mutations = mutations + 1
+                inventories.output[1] = bee("Queen", 1)
+            end
+            return 1
+        end
+        if from == "scanner" and to == "scanner" and dest == 14 then
+            imprintedBees[#imprintedBees + 1] = item.name
+            inventories.scanner[slot] = nil
+            inventories.output[16] = {name = "gendustry:Waste", size = 1}
+            return 1
+        end
+        local moved = originalTransferForMutation(from, to, amount, slot, dest)
+        if to == "breeder" and item and item.name == "Forestry:beeQueenGE" then
+            inventories.breeder = {[3] = bee("Princess", 1), [4] = bee("Drone", 1)}
+        end
+        return moved
+    end
+    sleepAction = function() error("unexpected wait during simulated machine cycle") end
+    for _ = 1, 2 do
+        inventories.storage = {bee("Princess", 1), bee("Drone", 1)}
+        inventories.breeder, inventories.output, inventories.scanner = {}, {}, {}
+        local bred, retry = util.breedByMutatron("target", {}, side, {}, nil, true)
+        assert(not bred and retry == "retry" and not next(inventories.output))
+    end
+    assert(mutations == 2 and table.concat(imprintedBees, ",") == "Forestry:beePrincessGE,Forestry:beePrincessGE")
+    util.findPair, transposer.transferItem = originalPair, originalTransferForMutation
 end
 
 local function testBatchImprint()
@@ -999,6 +1038,36 @@ local function testBatchImprint()
     bred = false
     run("breed")
     assert(attempts == 2 and imprints == 2 and expanded)
+
+    modules["lib.config"].slot.scanner.Mutatron = 13
+    modules["lib.config"].slot.scanner.Imprinter = 14
+    modules["lib.config"].slot.scanner.cache = 15
+    modules["lib.config"].slot.output = {imprinted = 16}
+    modules.shell.parse = function(mode, name, ...)
+        local flags = {noFinalImprint = true}
+        for _, option in ipairs({...}) do
+            flags[assert(option:match("^%-%-(.+)$"))] = true
+        end
+        return {mode, name}, flags
+    end
+    util.getStockFertility = function() return 4 end
+    local calls = {}
+    util.breed = function() calls[#calls + 1] = "natural"; bred = true; return true end
+    util.breedByMutatron = function(_, _, _, _, _, force)
+        calls[#calls + 1] = force and "forced" or "mutatron"
+        if #calls == 1 then return false, "retry" end
+        bred = true
+        return true
+    end
+    bred = false
+    run("breed", "other", "-forceImprint")
+    assert(table.concat(calls, ",") == "natural")
+    for _, options in ipairs({{"-mf"}, {"-mutatron", "-forceImprint"}, {"--mutatron"}}) do
+        bred, calls = false, {}
+        run("breed", "other", table.unpack(options))
+        local expected = #options == 1 and options[1] == "--mutatron" and "mutatron" or "forced"
+        assert(table.concat(calls, ",") == expected .. "," .. expected)
+    end
 end
 
 local function testRobotPreparation()
