@@ -316,6 +316,50 @@ local function testBreeding()
     local written = assert(load(table.concat(configLines)))()
     assert(newSettings.useAcclimatiser and newSettings.timeout == 10 and #inputs == 0)
     assert(written.useAcclimatiser and written.timeout == 10 and not written.temperature and not written.humidity)
+
+    local sideConfigPath = "/home/sideConfig.lua"
+    local saved = {[sideConfigPath] = "old directions", [configPath] = "old adjustments"}
+    configFs.exists = function(path) return saved[path] ~= nil end
+    configFs.open = function(path, mode)
+        assert(saved[path] and mode == "w")
+        local lines = {}
+        return {
+            write = function(_, line) lines[#lines + 1] = line end,
+            close = function() saved[path] = table.concat(lines) end
+        }
+    end
+    modules["lib.utility"] = util
+    modules.shell = {parse = function(option)
+        assert(option == "--configure")
+        return {}, {configure = true}
+    end}
+    local previousList = modules.component.list
+    local installedBreeder = "tile_for_apiculture_0_name"
+    modules.component.list = function(kind)
+        assert(kind == "for_alveary_0" or kind == "tile_for_apiculture_0_name")
+        return kind == installedBreeder and {true} or {}
+    end
+    local configure = assert(load(read("BreederTron3000.lua"), "CLI", "t", env))
+    inputs = {"1", "2", "3", "4", "5", "6", "n", "20"}
+    configure("-configure")
+    local directions = assert(load(saved[sideConfigPath]))()
+    local adjustment = assert(load(saved[configPath]))()
+    assert(directions.storage == 0 and directions.scanner == 1 and directions.output == 2 and directions.garbage == 3)
+    assert(directions.apiaryBreaker == 4 and directions.acclimatiserBreaker == 5)
+    assert(adjustment.useAcclimatiser == false and adjustment.timeout == 20 and #inputs == 0)
+
+    installedBreeder = "for_alveary_0"
+    local savedAdjustment = saved[configPath]
+    inputs = {"2", "3", "4", "5", "6", "1"}
+    configure("-configure")
+    assert(assert(load(saved[sideConfigPath]))().storage == 1 and #inputs == 0)
+    assert(saved[configPath] == savedAdjustment)
+
+    local savedDirections = saved[sideConfigPath]
+    inputs = {"1"}
+    assert(not pcall(configure, "-configure"))
+    assert(saved[sideConfigPath] == savedDirections and saved[configPath] == savedAdjustment)
+    modules.component.list = previousList
     env.io = nil
 
     t = 0

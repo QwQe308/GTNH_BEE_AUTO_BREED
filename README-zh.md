@@ -44,6 +44,8 @@ wget -f https://gh-proxy.org/https://raw.githubusercontent.com/QwQe308/GTNH_BEE_
 3. 输出 ("output"), 扫描仪扫描完的蜜蜂放回这里, 程序需要从这拿走蜜蜂
 4. 垃圾箱 ("garbage")（这个不是真的垃圾桶，其实是杂物箱。程序在压印模板蜜蜂的基因或育种时会在这里寻找备用雄蜂。满了的时候要手动清理）
 
+需要重新配置时，在主电脑运行 `BreederTron3000 -configure`。程序会重新询问容器和红石 I/O 方向。如果当前使用小蜂箱，还会重新询问是否启用适应性调整器及其超时秒数。每项配置会在该组问题答完后保存，程序随后退出。
+
 要运行 BreederTron3000，你必须提供模式和目标蜜蜂名作为参数。蜜蜂名称区分大小写。一般命令如下：
 
 ```BreederTron3000 programMode targetBee [OptionalArguments] [Flags]```
