@@ -2378,8 +2378,8 @@ local containerNames = {
     ["acclimatiserBreaker"] = "调整器拆除装置",
 }
 
-function utility.getOrCreateSideConfig()
-    if filesystem.exists("/home/sideConfig.lua") then
+function utility.getOrCreateSideConfig(reconfigure)
+    if not reconfigure and filesystem.exists("/home/sideConfig.lua") then
         local sideConfig = require("sideConfig")
         return sideConfig
     end
@@ -2407,7 +2407,7 @@ function utility.getOrCreateSideConfig()
         end
     end
 
-    print("首次运行，请配置容器方向。")
+    print(reconfigure and "请重新配置容器方向。" or "首次运行，请配置容器方向。")
     print("以下方向均以转运器为基准。")
     readDirections({"storage", "scanner", "output", "garbage"})
 
@@ -2424,18 +2424,19 @@ function utility.getOrCreateSideConfig()
     file:write("}\n")
     file:write("return sideConfig")
     file:close()
+    package.loaded.sideConfig = nil
     print("配置完成。")
     return newConfig
 end
 
-function utility.getOrCreateAcclimatiserConfig()
-    if filesystem.exists("/home/acclimatiserConfig.lua") then
+function utility.getOrCreateAcclimatiserConfig(reconfigure)
+    if not reconfigure and filesystem.exists("/home/acclimatiserConfig.lua") then
         local acclimatiserConfig = require("acclimatiserConfig")
         return acclimatiserConfig
     end
     local newConfig = {}
 
-    print("首次运行，请配置适应性调整器。")
+    print(reconfigure and "请重新配置适应性调整器。" or "首次运行，请配置适应性调整器。")
     print("是否使用适应性调整器调整湿度和温度耐受性？输入 y 确认或 n 取消。")
     local getUseAcclimatiser = function ()
         local answer = nil
@@ -2476,6 +2477,7 @@ function utility.getOrCreateAcclimatiserConfig()
     file:write("}\n")
     file:write("return acclimatiserConfig")
     file:close()
+    package.loaded.acclimatiserConfig = nil
     print("配置完成。")
     return newConfig
 end

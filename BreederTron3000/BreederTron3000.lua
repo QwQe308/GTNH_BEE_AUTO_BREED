@@ -1,5 +1,6 @@
 local shell = require("shell")
 local longOptions = {
+    ["-configure"] = true,
     ["-deep"] = true,
     ["-noFinalImprint"] = true,
     ["-onlyFinalImprint"] = true,
@@ -30,6 +31,7 @@ local function printUsage()
     print("在程序模式\"breed\"和\"convert\"中需要目标蜜蜂。基因压印模式接受它作为可选参数")
     print("可用模式：breed（育种模式）, imprint（基因压印模式）, convert（（公主蜂）转换模式）")
     print("brew：选择温湿度并从 AE 获取季节变迁之酿")
+    print("BreederTron3000 -configure：重新配置主电脑")
     print("支持的标志：")
     print("-deep：压印时也清理已有有效留种配对的蜂种的旧雄蜂")
     print("-noFinalImprint || 如果在育种模式下使用，最终的蜜蜂不会进行基因压印（以防你想要这只蜜蜂的基因）")
@@ -39,7 +41,11 @@ local function printUsage()
     print("-mutatron || 如果在育种模式下使用，繁殖将使用变异器和基因压印器。（设置复杂，请参考教程）")
     print("-forceImprint：与 -mutatron 一起使用时，强制用工业压印机处理诱变后的公主蜂。-mf 同时启用两者。")
 end
-if programMode == nil then
+if flags.configure and programMode then
+    print("请单独运行 BreederTron3000 -configure。")
+    return
+end
+if programMode == nil and not flags.configure then
     print("未提供程序模式！终止程序！")
     printUsage()
     os.exit()
@@ -47,7 +53,7 @@ end
 if programMode == "brew" then
     return require("lib.utility").orderBrew()
 end
-if programMode ~= "breed" and programMode ~= "imprint" and programMode ~= "convert" then
+if programMode and programMode ~= "breed" and programMode ~= "imprint" and programMode ~= "convert" then
     printUsage()
     return
 end
@@ -66,16 +72,8 @@ end
 
 local util = require("lib.utility")
 local component = require("component")
-local config = require("lib.config")
 local breeder = nil
--- The program assumes only one adapter and one transposer is present in the network
-local transposer = component.transposer
-local modem = nil
-if next(component.list("modem")) ~= nil then
-    modem = component.modem
-end
-local robotAddress
-local sideConfig = util.getOrCreateSideConfig()
+local sideConfig = util.getOrCreateSideConfig(flags.configure)
 local acclimatiserConfig
 
 if (next(component.list("for_alveary_0")) ~= nil) then
@@ -84,12 +82,21 @@ if (next(component.list("for_alveary_0")) ~= nil) then
 elseif (next(component.list("tile_for_apiculture_0_name")) ~= nil) then
     print("系统已找到蜂箱！")
     breeder = component.tile_for_apiculture_0_name
-    acclimatiserConfig = util.getOrCreateAcclimatiserConfig()
-else
+    acclimatiserConfig = util.getOrCreateAcclimatiserConfig(flags.configure)
+elseif not flags.configure then
     print("找不到可用的蜂箱（或蜂箱组）！终止程序。")
     os.exit()
 end
+if flags.configure then return end
 
+local config = require("lib.config")
+-- The program assumes only one adapter and one transposer is present in the network
+local transposer = component.transposer
+local modem = nil
+if next(component.list("modem")) ~= nil then
+    modem = component.modem
+end
+local robotAddress
 
 local usedSides, inventorySizes = {}, {}
 for _, name in ipairs({"storage", "scanner", "output", "garbage"}) do
