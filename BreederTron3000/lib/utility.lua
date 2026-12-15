@@ -1133,7 +1133,7 @@ function utility.orderBrew()
     for key, label in choices:gmatch("([^\t\n]+)\t([^\n]+)") do
         keys[#keys + 1], labels[#labels + 1] = key, label
     end
-    if #keys == 0 then print("没有该温湿度的已绑定药水，请在机器人上运行 robot --configure。"); return false end
+    if #keys == 0 then print("没有该温湿度的已绑定药水，请在机器人上运行 robot -configure。"); return false end
     if free < 1 then print("机器人背包没有空槽。"); return false end
     local choice = chooseNumber("请选择群系（0 取消）：", labels)
     if not choice then return end

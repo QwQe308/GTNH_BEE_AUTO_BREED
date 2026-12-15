@@ -1,7 +1,15 @@
 -- BreederTron3000 versioned installer
 local shell = require("shell")
 local filesystem = require("filesystem")
-local args, flags = shell.parse(...)
+local longOptions = {["-robot"] = true, ["-no-reboot"] = true, ["-verify-head"] = true}
+local arguments = table.pack(...)
+for i = 1, arguments.n do
+    if arguments[i] == "--" then break end
+    if longOptions[arguments[i]] then
+        arguments[i] = "-" .. arguments[i]
+    end
+end
+local args, flags = shell.parse(table.unpack(arguments, 1, arguments.n))
 local branch, revision = args[1] or "main", args[2]
 local robot = flags.robot
 local installer = robot and "robotSetup" or "setup"
@@ -218,10 +226,11 @@ if flags["no-reboot"] then
 end
 if robot then
     local configured, failure = pcall(function()
+        -- The installed revision may predate single-dash options.
         return assert(loadfile(filesystem.concat(root, "robot.lua")))("--configure")
     end)
     if not configured then
-        io.stderr:write("机器人配置未完成：" .. tostring(failure) .. "\n请运行 robot --configure 重新配置。\n")
+        io.stderr:write("机器人配置未完成：" .. tostring(failure) .. "\n请运行 robot -configure 重新配置。\n")
     end
 end
 shell.execute("reboot")

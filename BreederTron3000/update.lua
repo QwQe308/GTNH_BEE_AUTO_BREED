@@ -10,7 +10,7 @@ if not installer then
     io.stderr:write("请在 BreederTron3000 安装目录运行 update：" .. tostring(reason) .. "\n")
     return 1
 end
-local revision = installer(branch, "--no-reboot")
+local revision = installer(branch, "-no-reboot")
 if type(revision) ~= "string" then return 1 end
 
 for _, name in ipairs({"lib.utility", "lib.config", "lib.beeGenes"}) do

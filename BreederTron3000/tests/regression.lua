@@ -1072,7 +1072,7 @@ local function testBatchImprint()
     run("breed")
     assert(bred and cleanup)
     bred, cleanup = false, false
-    run("breed", "--noFinalImprint")
+    run("breed", "-noFinalImprint")
     assert(bred and not cleanup)
 
     modules["lib.config"].breedingRetryLimit = 1
@@ -1125,12 +1125,19 @@ local function testBatchImprint()
     bred = false
     run("breed", "other", "-forceImprint")
     assert(table.concat(calls, ",") == "natural")
-    for _, options in ipairs({{"-mf"}, {"-mutatron", "-forceImprint"}, {"--mutatron"}}) do
+    for _, options in ipairs({{"-mf"}, {"-mutatron", "-forceImprint"}, {"-mutatron"}, {"--mutatron"}}) do
         bred, calls = false, {}
         run("breed", "other", table.unpack(options))
-        local expected = #options == 1 and options[1] == "--mutatron" and "mutatron" or "forced"
+        local expected = #options == 1 and options[1] ~= "-mf" and "mutatron" or "forced"
         assert(table.concat(calls, ",") == expected .. "," .. expected)
     end
+
+    modules.shell.parse = function(mode, onlyFinal, completionist, swarm, separator, literal)
+        assert(onlyFinal == "--onlyFinalImprint" and completionist == "--completionist" and swarm == "--swarm")
+        assert(separator == "--" and literal == "-mutatron")
+        return {mode}, {}
+    end
+    run("help", "-onlyFinalImprint", "-completionist", "-swarm", "--", "-mutatron")
 end
 
 local function testRobotPreparation()
@@ -1634,9 +1641,9 @@ local function testInstaller()
     assert(files["/home/lib/config.lua.previous"] == "original config")
     assert(files["/home/.breedertron-version"] == "test " .. sha .. "\n")
     assert(files["/home/update.lua"] and files["/home/setup.lua"])
-    assert(install("--robot", "--no-reboot", "--verify-head", "test", string.rep("b", 40)) == 1)
+    assert(install("-robot", "-no-reboot", "-verify-head", "test", string.rep("b", 40)) == 1)
     assert(not files["/home/.breedertron-robot-version"])
-    assert(install("--robot", "--no-reboot", "--verify-head", "test", sha) == sha)
+    assert(install("-robot", "-no-reboot", "-verify-head", "test", sha) == sha)
     assert(files["/home/.breedertron-robot-version"] == "test " .. sha .. "\n")
     assert(not dirs[stage])
 end
@@ -1651,7 +1658,7 @@ local function testUpdateCommand()
         loadfile = function(path)
             assert(path == "setup.lua")
             return function(requested, flag)
-                assert(flag == "--no-reboot")
+                assert(flag == "-no-reboot")
                 branch = requested
                 return sha
             end
@@ -1684,19 +1691,22 @@ local function testUpdateCommand()
         event = {pull = function()
             return "modem_message", "robot", "computer", 3000, 0, "update", "request", "test", sha
         end},
-        ["lib.robotUtil"] = {port = 3000, computerPort = 3001, returnSupplies = function() return true end}
+        ["lib.robotUtil"] = {port = 3000, computerPort = 3001, returnSupplies = function() return true end,
+            configure = function() return "configured" end}
     }
     env.require = function(name) return assert(modules[name]) end
     env.loadfile = function(path)
         if path == "robot.lua" then return function() assert(replied); return "restarted" end end
         assert(path == "setup.lua")
         return function(robot, noReboot, verifyHead, requested, revision)
-            assert(robot == "--robot" and noReboot == "--no-reboot" and verifyHead == "--verify-head")
+            assert(robot == "-robot" and noReboot == "-no-reboot" and verifyHead == "-verify-head")
             assert(requested == "test" and revision == sha)
             return revision
         end
     end
-    assert(assert(load(read("robot.lua"), "robot", "t", env))() == "restarted")
+    local robot = assert(load(read("robot.lua"), "robot", "t", env))
+    assert(robot("-configure") == "configured")
+    assert(robot() == "restarted")
 end
 
 testBreeding()
