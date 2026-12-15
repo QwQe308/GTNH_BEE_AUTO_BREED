@@ -275,11 +275,11 @@ local function chooseBrew(conditions, reuseClimate)
         end
     end
     if #invalid > 0 then
-        return nil, nil, "以下群系药水的数据库样本与绑定不符，请运行 robot --configure 检查："
+        return nil, nil, "以下群系药水的数据库样本与绑定不符，请运行 robot -configure 检查："
             .. table.concat(invalid, "、")
     elseif #candidates > 0 then
         return nil, nil, "机器人尚未绑定可用群系药水（" .. table.concat(candidates, "、")
-            .. "）。请运行 robot --configure 将样本录入数据库。"
+            .. "）。请运行 robot -configure 将样本录入数据库。"
     end
     return nil, nil, "现有群系药水无法同时满足本路线的群系条件。"
 end
@@ -737,7 +737,7 @@ local function configuredBrew(beeName, conditions, reuseClimate)
     if not usesME() then
         for _, condition in ipairs(conditions) do
             if climateCondition(condition) then
-                return nil, nil, "机器人尚未启用 AE 群系药水取货，请运行 robot --configure。"
+                return nil, nil, "机器人尚未启用 AE 群系药水取货，请运行 robot -configure。"
             end
         end
         return
@@ -771,7 +771,7 @@ function robotUtil.inspect(beeName, block, ...)
             coverage = nil
         else
             if not readBrewSample(database, brew.slot, brew.label, brew.hash) then
-                brewReason = "数据库槽 " .. tostring(brew.slot) .. " 的群系药水样本与绑定不符，请运行 robot --configure 检查。"
+                brewReason = "数据库槽 " .. tostring(brew.slot) .. " 的群系药水样本与绑定不符，请运行 robot -configure 检查。"
                 coverage = nil
             end
         end

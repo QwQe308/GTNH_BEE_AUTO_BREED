@@ -1,13 +1,22 @@
 local shell = require("shell")
+local longOptions = {
+    ["-deep"] = true,
+    ["-noFinalImprint"] = true,
+    ["-onlyFinalImprint"] = true,
+    ["-completionist"] = true,
+    ["-swarm"] = true,
+    ["-mutatron"] = true,
+    ["-forceImprint"] = true,
+    ["-mf"] = true,
+}
 local arguments = table.pack(...)
 for i = 1, arguments.n do
     if arguments[i] == "--" then break end
-    if arguments[i] == "-deep" or arguments[i] == "-forceImprint" or arguments[i] == "-mutatron"
-        or arguments[i] == "-mf" then
+    if longOptions[arguments[i]] then
         arguments[i] = "-" .. arguments[i]
     end
 end
-local args,flags = shell.parse(table.unpack(arguments, 1, arguments.n))
+local args, flags = shell.parse(table.unpack(arguments, 1, arguments.n))
 local deepClean = flags.deep == true
 
 local programMode = args[1] and args[1]:lower()
@@ -22,11 +31,13 @@ local function printUsage()
     print("可用模式：breed（育种模式）, imprint（基因压印模式）, convert（（公主蜂）转换模式）")
     print("brew：选择温湿度并从 AE 获取季节变迁之酿")
     print("支持的标志：")
-    print("-deep 或 --deep：压印时也清理已有有效留种配对的蜂种的旧雄蜂")
-    print("--noFinalImprint || 如果在育种模式下使用，最终的蜜蜂不会进行基因压印（以防你想要这只蜜蜂的基因）")
-    print("--swarm || 如果在（公主蜂）转换模式下使用，转换将对每个公主蜜蜂进行")
-    print("--mutatron || 如果在育种模式下使用，繁殖将使用变异器和基因压印器。（设置复杂，请参考教程）")
-    print("-forceImprint：与 --mutatron 一起使用时，强制用工业压印机处理诱变后的公主蜂。-mf 同时启用两者。")
+    print("-deep：压印时也清理已有有效留种配对的蜂种的旧雄蜂")
+    print("-noFinalImprint || 如果在育种模式下使用，最终的蜜蜂不会进行基因压印（以防你想要这只蜜蜂的基因）")
+    print("-onlyFinalImprint：育种时仅压印目标蜂种")
+    print("-completionist：每育成一个蜂种后暂停，等玩家完成任务再继续")
+    print("-swarm || 如果在（公主蜂）转换模式下使用，转换将对每个公主蜜蜂进行")
+    print("-mutatron || 如果在育种模式下使用，繁殖将使用变异器和基因压印器。（设置复杂，请参考教程）")
+    print("-forceImprint：与 -mutatron 一起使用时，强制用工业压印机处理诱变后的公主蜂。-mf 同时启用两者。")
 end
 if programMode == nil then
     print("未提供程序模式！终止程序！")

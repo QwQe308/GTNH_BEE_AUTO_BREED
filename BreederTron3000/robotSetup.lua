@@ -28,4 +28,5 @@ if not installer then
     io.stderr:write("无法加载指定版本的机器人安装器。\n")
     return 1
 end
+-- The downloaded installer may predate single-dash options.
 return installer("--robot", branch, revision)

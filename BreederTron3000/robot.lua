@@ -3,7 +3,8 @@ local event = require("event")
 local robot = component.robot
 local modem = component.modem
 local robotUtil = require("lib.robotUtil")
-if (...) == "--configure" then
+local option = ...
+if option == "-configure" or option == "--configure" then
     return robotUtil.configure()
 end
 if robot == nil then
@@ -32,7 +33,7 @@ while true do
             local ok, installed, reason = pcall(function()
                 local returned, failure = robotUtil.returnSupplies()
                 if not returned then return nil, failure end
-                local result = assert(loadfile("setup.lua"))("--robot", "--no-reboot", "--verify-head", argument, block)
+                local result = assert(loadfile("setup.lua"))("-robot", "-no-reboot", "-verify-head", argument, block)
                 if result ~= block then return nil, "机器人安装失败，请查看机器人日志。" end
                 return result
             end)
